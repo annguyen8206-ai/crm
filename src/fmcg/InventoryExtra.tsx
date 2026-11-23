@@ -1,7 +1,8 @@
 // Warehouse screen extras: purchase orders + reorder suggestions, warehouse list, stock transfers.
 import React, { useState } from 'react';
 import { Plus, Trash2, ShoppingCart, PackageCheck, XCircle, ArrowLeftRight } from 'lucide-react';
-import { crm, type Warehouse, type PurchaseOrder, type ReorderRow, type LotView } from './api';
+import { crm, type Warehouse, type PurchaseOrder, type ReorderRow, type LotView, type Product } from './api';
+import { ScanInput } from './ScanInput';
 import {
   Card, Stat, Table, MobileList, Th, Td, Badge, Button, Modal, Field, Input, Select, Textarea,
   Loading, ErrorBox, Empty, useLoad, useAction, vnd, shortVnd, fmtDate, fmtDateTime, today, type Tone,
@@ -103,6 +104,13 @@ function PoModal({ preset, warehouses, notify, onClose, onDone }: { preset: Reor
     preset.length ? preset.map(r => ({ productId: r.productId, qty: r.suggestQty, cost: r.cost || 0 })) : [{ productId: '', qty: 0, cost: 0 }]);
   const { busy, run } = useAction(notify);
   const set = (i: number, patch: Partial<{ productId: string; qty: number; cost: number }>) => setLines(ls => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+  const onScan = (p: Product) => setLines(ls => {
+    const i = ls.findIndex(l => l.productId === p.id);
+    if (i >= 0) return ls.map((l, j) => (j === i ? { ...l, qty: l.qty + 1 } : l));
+    const empty = ls.findIndex(l => !l.productId);
+    const line = { productId: p.id, qty: 1, cost: p.cost || 0 };
+    return empty >= 0 ? ls.map((l, j) => (j === empty ? line : l)) : [...ls, line];
+  });
   const save = async () => {
     const valid = lines.filter(l => l.productId && l.qty > 0);
     if (!supplier.trim()) return notify('Nhập tên nhà cung cấp');
@@ -121,6 +129,7 @@ function PoModal({ preset, warehouses, notify, onClose, onDone }: { preset: Reor
         {warehouses.length > 1 && <Field label="Nhập về kho"><Select value={warehouseId} onChange={e => setWarehouseId(e.target.value)}>{warehouses.filter(w => w.active !== false).map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</Select></Field>}
         {products.loading && !products.data ? <Loading /> : (
           <div className="space-y-2">
+            <ScanInput products={list} notify={notify} onProduct={onScan} id="po-scan" />
             {lines.map((l, i) => (
               <div key={i} className="grid grid-cols-[1fr_auto] sm:grid-cols-[1fr_110px_140px_auto] gap-2 items-end border border-slate-200 rounded-xl p-3">
                 <Field label="Sản phẩm" className="col-span-2 sm:col-span-1">
@@ -243,6 +252,16 @@ export function TransferModal({ warehouses, from: initialFrom, notify, onClose, 
   const [note, setNote] = useState('');
   const { busy, run } = useAction(notify);
   const set = (i: number, patch: Partial<{ lotId: string; qty: number }>) => setLines(ls => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+  const productsQ = useLoad(() => crm.products.list(), []);
+  // Scan: +1 from the earliest-expiring lot of that product that still has room (FEFO).
+  const onScan = (p: Product) => setLines(ls => {
+    const lot = lots.filter(l => l.productId === p.id && l.qty > 0).find(l => (ls.find(x => x.lotId === l.id)?.qty || 0) < l.qty);
+    if (!lot) { notify(`Kho nguồn không còn ${p.sku} để chuyển`); return ls; }
+    const i = ls.findIndex(x => x.lotId === lot.id);
+    if (i >= 0) return ls.map((x, j) => (j === i ? { ...x, qty: x.qty + 1 } : x));
+    const empty = ls.findIndex(x => !x.lotId);
+    return empty >= 0 ? ls.map((x, j) => (j === empty ? { lotId: lot.id, qty: 1 } : x)) : [...ls, { lotId: lot.id, qty: 1 }];
+  });
   const save = async () => {
     const valid = lines.filter(l => l.lotId && l.qty > 0);
     if (!to || to === from) return notify('Chọn kho đích khác kho nguồn');
@@ -260,6 +279,7 @@ export function TransferModal({ warehouses, from: initialFrom, notify, onClose, 
         </div>
         {lotsQ.loading && !lotsQ.data ? <Loading /> : lots.length === 0 ? <Empty text="Kho nguồn không còn lô nào bán được" /> : (
           <div className="space-y-2">
+            <ScanInput products={productsQ.data?.products || []} notify={notify} onProduct={onScan} id="transfer-scan" />
             {lines.map((l, i) => {
               const lot = lots.find(x => x.id === l.lotId);
               return (

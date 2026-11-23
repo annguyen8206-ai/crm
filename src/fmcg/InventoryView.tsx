@@ -7,6 +7,7 @@ import {
 } from './ui';
 import { ExportButton } from './ExportButton';
 import { PurchasePanel, WarehousesPanel, TransferModal } from './InventoryExtra';
+import { ScanInput } from './ScanInput';
 
 const EXPIRY_TONE: Record<ExpiryStatus, Tone> = { 'Hết hạn': 'red', 'Cận date': 'amber', 'Còn hạn': 'green', 'Không hạn': 'slate' };
 const MOVE_IN = (q: number) => q > 0;
@@ -370,6 +371,14 @@ function ReceiptModal({ notify, onClose, onDone, warehouses, defaultWh }: { noti
   const { busy, run } = useAction(notify);
   const set = (i: number, patch: Partial<RLine>) => setLines(ls => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
   const prod = (id: string) => list.find(p => p.id === id);
+  // Scan: +1 on the last line of that product, else fill an empty line, else add one.
+  const onScan = (p: Product) => setLines(ls => {
+    const i = ls.map(l => l.productId).lastIndexOf(p.id);
+    if (i >= 0) return ls.map((l, j) => (j === i ? { ...l, qty: (l.qty || 0) + 1 } : l));
+    const empty = ls.findIndex(l => !l.productId);
+    const line = { ...blankLine(), productId: p.id, qty: 1, cost: p.cost || 0 };
+    return empty >= 0 ? ls.map((l, j) => (j === empty ? line : l)) : [...ls, line];
+  });
 
   const save = async () => {
     const valid = lines.filter(l => l.productId && l.qty > 0);
@@ -390,6 +399,7 @@ function ReceiptModal({ notify, onClose, onDone, warehouses, defaultWh }: { noti
           <Field label={reason === 'Nhập trả hàng' ? 'Khách trả hàng' : 'Nhà cung cấp / nguồn'} className="sm:col-span-2"><Input value={partner} onChange={e => setPartner(e.target.value)} placeholder="VD: Nhà máy Pure — Bình Dương" /></Field>
         </div>
         {warehouses.length > 1 && <Field label="Nhập vào kho"><Select value={warehouseId} onChange={e => setWarehouseId(e.target.value)}>{warehouses.filter(w => w.active !== false).map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</Select></Field>}
+        <ScanInput products={list} notify={notify} onProduct={onScan} id="receipt-scan" />
         <div className="space-y-3">
           {lines.map((l, i) => {
             const p = prod(l.productId);
@@ -437,6 +447,20 @@ function IssueModal({ notify, preset, onClose, onDone, wh }: { notify: (m: strin
   const { busy, run } = useAction(notify);
   const lotOf = (id: string) => lots.find(l => l.id === id);
   const set = (i: number, patch: Partial<{ lotId: string; qty: number }>) => setLines(ls => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+  const productsQ = useLoad(() => crm.products.list(), []);
+  // Scan: write-offs take expired lots first, other issues the earliest sellable lot (FEFO).
+  const onScan = (p: Product) => setLines(ls => {
+    const cand = lots.filter(l => l.productId === p.id && l.qty > 0)
+      .sort((a, b) => Number(b.status === 'Hết hạn') - Number(a.status === 'Hết hạn'))
+      .filter(l => reason === 'Xuất huỷ' || l.status !== 'Hết hạn');
+    if (!cand.length) { notify(`${p.sku} không còn lô phù hợp trong kho`); return ls; }
+    const withRoom = cand.find(l => (ls.find(x => x.lotId === l.id)?.qty || 0) < l.qty);
+    if (!withRoom) { notify(`Đã chọn hết tồn của ${p.sku}`); return ls; }
+    const i = ls.findIndex(x => x.lotId === withRoom.id);
+    if (i >= 0) return ls.map((x, j) => (j === i ? { ...x, qty: x.qty + 1 } : x));
+    const empty = ls.findIndex(x => !x.lotId);
+    return empty >= 0 ? ls.map((x, j) => (j === empty ? { lotId: withRoom.id, qty: 1 } : x)) : [...ls, { lotId: withRoom.id, qty: 1 }];
+  });
 
   const save = async () => {
     const valid = lines.filter(l => l.lotId && l.qty > 0);
@@ -456,6 +480,7 @@ function IssueModal({ notify, preset, onClose, onDone, wh }: { notify: (m: strin
         </div>
         {lotsQ.loading && !lotsQ.data ? <Loading /> : (
           <div className="space-y-3">
+            <ScanInput products={productsQ.data?.products || []} notify={notify} onProduct={onScan} id="issue-scan" />
             {lines.map((l, i) => {
               const lot = lotOf(l.lotId);
               return (
@@ -503,6 +528,7 @@ function CountModal({ notify, productId: initial, onClose, onDone }: { notify: (
     <Modal open onClose={onClose} wide title="Kiểm kê kho"
       footer={<><Button variant="secondary" onClick={onClose}>Huỷ</Button><Button disabled={busy || !diffs.length} onClick={save}>Lưu kết quả kiểm kê</Button></>}>
       <div className="space-y-4">
+        <ScanInput products={list} notify={notify} onProduct={p => setProductId(p.id)} placeholder="Quét mã vạch để chọn sản phẩm cần kiểm" id="count-scan" />
         <Field label="Sản phẩm"><Select value={productId} onChange={e => setProductId(e.target.value)}><option value="">— Chọn sản phẩm —</option>{list.map(p => <option key={p.id} value={p.id}>{p.sku} · {p.name}</option>)}</Select></Field>
         {productId && (lotsQ.loading && !lotsQ.data ? <Loading /> : lots.length === 0 ? <Empty text="Sản phẩm không còn lô nào trong kho" /> : (
           <ul className="divide-y divide-slate-100 border border-slate-200 rounded-xl">

@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Plus, Search, Pencil, Archive } from 'lucide-react';
+import { Plus, Search, Pencil, Archive, Camera } from 'lucide-react';
+import { CameraScanner } from './ScanInput';
+import { findProductByCode } from './barcode';
 import { crm, type Product } from './api';
 import { ExportButton } from './ExportButton';
 import {
@@ -24,9 +26,17 @@ export function ProductsView({ notify, can, refreshKey }: ViewProps) {
     (!category || p.category === category) && (!status || p.status === status) &&
     (!search || `${p.name} ${p.sku} ${p.barcode || ''} ${p.brand || ''}`.toLowerCase().includes(search.toLowerCase())));
   const canEdit = can('canManageProducts');
+  const [scanOpen, setScanOpen] = useState(false);
 
   return (
     <div className="space-y-4">
+      {scanOpen && <CameraScanner onClose={() => setScanOpen(false)} onCode={code => {
+        const p = findProductByCode(all, code);
+        setSearch(p ? p.sku : code);
+        setScanOpen(false);
+        if (!p) notify(`Không tìm thấy sản phẩm có mã ${code}`);
+        return !!p;
+      }} />}
       <PageHeader
         title="Sản phẩm & Bảng giá"
         subtitle="Danh mục SKU, giá theo từng kênh (lẻ, NPP, đại lý, GT, MT), chu kỳ mua lại"
@@ -38,8 +48,10 @@ export function ProductsView({ notify, can, refreshKey }: ViewProps) {
       <div className="flex flex-col sm:flex-row gap-2">
         <div className="relative flex-1">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <Input value={search} onChange={e => setSearch(e.target.value)} placeholder="Tên, SKU, mã vạch, nhãn hàng…" className="pl-9" />
+          <Input value={search} onChange={e => setSearch(e.target.value)} placeholder="Tên, SKU, mã vạch, nhãn hàng…" className="pl-9"
+            onKeyDown={e => { if (e.key === 'Enter') { const p = findProductByCode(all, search); if (p) setSearch(p.sku); } }} />
         </div>
+        <Button variant="secondary" onClick={() => setScanOpen(true)} aria-label="Tìm bằng camera"><Camera className="w-4 h-4" /> Quét</Button>
         <Select value={category} onChange={e => setCategory(e.target.value)} className="sm:w-44"><option value="">Mọi ngành hàng</option>{categories.map(c => <option key={c}>{c}</option>)}</Select>
         <Select value={status} onChange={e => setStatus(e.target.value)} className="sm:w-40"><option value="">Mọi trạng thái</option><option>Đang bán</option><option>Sắp ra mắt</option><option>Ngừng bán</option></Select>
         <Select value={tierView} onChange={e => setTierView(e.target.value as PriceTier)} className="sm:w-52" aria-label="Bảng giá hiển thị">
@@ -126,6 +138,7 @@ function ProductFormModal({ open, editing, categories, onClose, onSaved, notify 
     if (open) setD(editing ? { ...editing, prices: { ...editing.prices } } : { status: 'Đang bán', unit: 'Thùng', category: categories[0], prices: {}, vatRate: 8 });
   }, [open, editing, categories]);
   const set = <K extends keyof Product>(k: K, v: Product[K]) => setD(p => ({ ...p, [k]: v }));
+  const [camOpen, setCamOpen] = useState(false);
   const setPrice = (t: PriceTier, v: number) => setD(p => ({ ...p, prices: { ...(p.prices || {}), [t]: v || undefined } }));
 
   const autoFill = () => {
@@ -155,7 +168,13 @@ function ProductFormModal({ open, editing, categories, onClose, onSaved, notify 
             <Input list="product-categories" value={d.category || ''} onChange={e => set('category', e.target.value)} />
             <datalist id="product-categories">{categories.map(c => <option key={c} value={c} />)}</datalist>
           </Field>
-          <Field label="Mã vạch"><Input value={d.barcode || ''} onChange={e => set('barcode', e.target.value)} /></Field>
+          <Field label="Mã vạch" hint="Quét bằng máy quét vào ô, hoặc bấm camera">
+            <div className="flex gap-2">
+              <Input value={d.barcode || ''} onChange={e => set('barcode', e.target.value.trim())} onKeyDown={e => { if (e.key === 'Enter') e.preventDefault(); }} inputMode="numeric" />
+              <button type="button" onClick={() => setCamOpen(true)} className="shrink-0 px-3 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer" aria-label="Quét mã vạch bằng camera"><Camera className="w-4 h-4" /></button>
+            </div>
+          </Field>
+          {camOpen && <CameraScanner onClose={() => setCamOpen(false)} onCode={code => { set('barcode', code.trim()); setCamOpen(false); return true; }} />}
           <Field label="Đơn vị bán"><Input value={d.unit || ''} onChange={e => set('unit', e.target.value)} placeholder="Thùng, Hộp, Chai…" /></Field>
           <Field label="Quy cách (số đơn vị lẻ)"><Input type="number" min={0} value={d.packSize ?? ''} onChange={e => set('packSize', Number(e.target.value) || undefined)} /></Field>
           <Field label="Trạng thái"><Select value={d.status} onChange={e => set('status', e.target.value as any)}><option>Đang bán</option><option>Sắp ra mắt</option><option>Ngừng bán</option></Select></Field>

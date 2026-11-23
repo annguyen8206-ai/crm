@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2, AlertTriangle, Search } from 'lucide-react';
 import { crm, type Customer, type Product, type Order, type PromotionOffer, type Warehouse } from './api';
+import { ScanInput } from './ScanInput';
 import {
   Modal, Field, Input, Select, Textarea, MoneyInput, Button, Badge, TypeBadge,
   vnd, PRICE_TIER_LABELS, ORDER_CHANNELS, PAYMENT_METHODS, useAction,
@@ -198,6 +199,7 @@ export function OrderFormModal({
         {customer && (
           <>
             <div>
+              <div className="mb-2"><ScanInput products={products} notify={notify} onProduct={p => addProduct(p.id)} id="order-scan" /></div>
               <div className="flex items-end gap-2 mb-2">
                 <Field label="Thêm sản phẩm" className="flex-1">
                   <Select value="" onChange={e => addProduct(e.target.value)}>

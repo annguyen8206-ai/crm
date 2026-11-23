@@ -238,6 +238,18 @@ function sanitizeProductPatch(body: any): Partial<ProductRecord> {
   return out;
 }
 
+/** Barcodes compare as digits without leading zeros (UPC-A 12 = EAN-13 "0…"); same rule as src/fmcg/barcode.ts. */
+const normBarcode = (c?: string) => {
+  const s = String(c || '').trim().replace(/\s+/g, '');
+  return /^\d+$/.test(s) ? s.replace(/^0+(?=\d)/, '') : s.toUpperCase();
+};
+/** The other product already holding this barcode, if any — one barcode, one product. */
+function barcodeTakenBy(barcode: string | undefined, exceptId?: string): ProductRecord | undefined {
+  const n = normBarcode(barcode);
+  if (!n) return undefined;
+  return dbStore.products.find(p => p.id !== exceptId && p.barcode && normBarcode(p.barcode) === n);
+}
+
 /** Debt / credit fields are hidden from roles that may not see receivables (Marketing). */
 function customerForRole<T extends CustomerRecord>(req: Request, c: T): T {
   if (hasPerm(req.authUser?.role, 'canViewReceivables')) return c;
@@ -507,6 +519,8 @@ export function registerCommerceRoutes(app: Express): void {
     if (!patch.sku || !patch.name) return res.status(400).json({ error: 'Cần mã SKU và tên sản phẩm' });
     if (!patch.prices?.LE) return res.status(400).json({ error: 'Cần giá bán lẻ (LE)' });
     if (dbStore.products.some(p => p.sku === patch.sku)) return res.status(409).json({ error: `SKU ${patch.sku} đã tồn tại` });
+    const dupCode = barcodeTakenBy(patch.barcode);
+    if (dupCode) return res.status(409).json({ error: `Mã vạch ${patch.barcode} đã gắn cho ${dupCode.sku} – ${dupCode.name}` });
     const p: ProductRecord = {
       ...patch,
       id: `prd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -533,6 +547,8 @@ export function registerCommerceRoutes(app: Express): void {
       return res.status(409).json({ error: `SKU ${patch.sku} đã tồn tại` });
     }
     if (patch.prices && !patch.prices.LE) return res.status(400).json({ error: 'Cần giá bán lẻ (LE)' });
+    const dupCode = barcodeTakenBy(patch.barcode, p.id);
+    if (dupCode) return res.status(409).json({ error: `Mã vạch ${patch.barcode} đã gắn cho ${dupCode.sku} – ${dupCode.name}` });
     delete patch.stock; // stock only changes through warehouse vouchers and orders
     Object.assign(p, patch, { updatedAt: nowIso() });
     res.json({ success: true, product: p });
