@@ -1,0 +1,745 @@
+<title>Pure CRM Training Kit</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap">
+<style>
+/* Layout: sticky section bar over a single reading column (max ~880px); role guides use step lists beside screenshots. */
+:root {
+  --bg: #F5F7F2; --surface: #FFFFFF; --surface-2: #E9F0EC; --line: #D3E0DA;
+  --fg: #0B2E2D; --muted: #4F625F; --accent: #0C7F7A; --accent-ink: #FFFFFF; --sun: #F2C200; --sun-soft: #FFF6CC;
+  --warn: #B4570A; --bad: #B42318;
+  --f-display: 'Be Vietnam Pro', 'Segoe UI', Arial, sans-serif;
+  --f-body: 'Be Vietnam Pro', 'Segoe UI', Arial, sans-serif;
+  --f-mono: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0D1B1A; --surface: #13292A; --surface-2: #183433; --line: #28504D;
+  --fg: #E8F1EE; --muted: #A9C2BD; --accent: #3CC2BA; --accent-ink: #062120; --sun: #F2C200; --sun-soft: #3A3410;
+  --warn: #F0A35E; --bad: #F2867C; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #0D1B1A; --surface: #13292A; --surface-2: #183433; --line: #28504D;
+  --fg: #E8F1EE; --muted: #A9C2BD; --accent: #3CC2BA; --accent-ink: #062120; --sun: #F2C200; --sun-soft: #3A3410;
+  --warn: #F0A35E; --bad: #F2867C; color-scheme: dark; }
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { background: var(--bg); color: var(--fg); font-family: var(--f-body); font-size: 16px; line-height: 1.6; }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--surface); }
+.wrap { max-width: 920px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+header.top { background: var(--surface); border-bottom: 1px solid var(--line); }
+header.top .wrap { padding-block: 28px 20px; display: flex; flex-direction: column; gap: 6px; }
+.eyebrow { font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--accent); }
+h1 { font-family: var(--f-display); font-size: clamp(28px, 5vw, 40px); line-height: 1.15; margin: 0; text-wrap: balance; font-weight: 800; letter-spacing: -.01em; }
+.sub { color: var(--muted); margin: 0; max-width: 65ch; }
+nav.tabs { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--surface); border-bottom: 1px solid var(--line); }
+nav.tabs .wrap { display: flex; gap: 4px; overflow-x: auto; padding-block: 8px; scrollbar-width: thin; }
+nav.tabs a { flex: none; text-decoration: none; color: var(--muted); font-weight: 600; font-size: 14px; padding: 8px 14px; border-radius: 999px; }
+nav.tabs a[aria-current="page"] { background: var(--accent); color: var(--accent-ink); }
+nav.tabs a:focus-visible, button:focus-visible, summary:focus-visible { outline: 3px solid var(--sun); outline-offset: 2px; }
+main .wrap { padding-block: 32px 80px; display: flex; flex-direction: column; gap: 28px; }
+h2 { font-family: var(--f-display); font-size: 26px; line-height: 1.25; margin: 0; text-wrap: balance; }
+h3 { font-size: 19px; margin: 0; line-height: 1.3; }
+h4 { font-size: 16px; margin: 0; }
+p { margin: 0; }
+.prose { display: flex; flex-direction: column; gap: 12px; max-width: 68ch; }
+.muted { color: var(--muted); }
+.note { background: var(--sun-soft); border-radius: 12px; padding: 12px 16px; font-size: 15px; }
+.box { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+.role-pick { display: flex; flex-wrap: wrap; gap: 8px; }
+.role-pick button { font: inherit; font-size: 14px; font-weight: 600; border: 1px solid var(--line); background: var(--surface); color: var(--fg); padding: 8px 14px; border-radius: 999px; cursor: pointer; }
+.role-pick button[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+.task { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 20px; align-items: start; }
+.task.noimg { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 760px) { .task { grid-template-columns: minmax(0, 1fr); } }
+ol.steps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; }
+ol.steps li::marker { font-weight: 700; color: var(--accent); }
+figure { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+figure img { width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--line); display: block; background: #fff; }
+figure.phone img { max-width: 260px; }
+figcaption { font-size: 13px; color: var(--muted); }
+.kbd { font-family: var(--f-mono); font-size: 13px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; white-space: nowrap; }
+.chip { display: inline-block; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 2px 10px; background: var(--surface-2); color: var(--muted); }
+.chip.sun { background: var(--sun); color: #0B2E2D; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 14px; min-width: 560px; }
+th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); background: var(--surface-2); }
+tr:last-child td { border-bottom: none; }
+pre.mermaid { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 16px; overflow-x: auto; margin: 0; }
+details { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+details > summary { cursor: pointer; padding: 14px 16px; font-weight: 600; list-style: none; display: flex; gap: 10px; align-items: baseline; }
+details > summary::-webkit-details-marker { display: none; }
+details > summary::before { content: "+"; color: var(--accent); font-weight: 800; width: 12px; flex: none; }
+details[open] > summary::before { content: "–"; }
+details .ans { padding: 0 16px 16px 38px; display: flex; flex-direction: column; gap: 8px; color: var(--fg); }
+.err { font-family: var(--f-mono); font-size: 13px; color: var(--bad); }
+.cheat { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+.cheat .box { gap: 8px; }
+.cheat ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+.video { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 14px; }
+.video .dur { font-family: var(--f-mono); font-weight: 700; color: var(--accent); font-size: 14px; }
+.video ol { margin: 0; padding-left: 18px; font-size: 14px; display: flex; flex-direction: column; gap: 4px; }
+.footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 16px; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+@media print {
+  nav.tabs, .role-pick, .noprint { display: none !important; }
+  section[hidden] { display: none !important; }
+  body { background: #fff; color: #000; }
+}
+</style>
+
+<header class="top">
+  <div class="wrap">
+    <p class="eyebrow">Pure Essential Oils · Đào tạo nội bộ</p>
+    <h1>Bộ tài liệu đào tạo Pure CRM</h1>
+    <p class="sub">Hướng dẫn theo vai trò, sơ đồ quy trình, cheat sheet, kịch bản video và câu hỏi thường gặp. Ảnh chụp màn hình dùng dữ liệu mẫu.</p>
+  </div>
+</header>
+
+<nav class="tabs" aria-label="Mục tài liệu">
+  <div class="wrap">
+    <a href="#bat-dau">Bắt đầu</a>
+    <a href="#vai-tro">Hướng dẫn theo vai trò</a>
+    <a href="#quy-trinh">Quy trình</a>
+    <a href="#cheat-sheet">Cheat sheet</a>
+    <a href="#video">Video</a>
+    <a href="#faq">FAQ & lỗi thường gặp</a>
+  </div>
+</nav>
+
+<main>
+<div class="wrap">
+
+<!-- ============================================================ BẮT ĐẦU -->
+<section id="bat-dau" data-view>
+  <div class="prose">
+    <h2>Bắt đầu</h2>
+    <p>Pure CRM gom khách hàng, đơn hàng, kho, công nợ, viếng thăm và chăm sóc khách vào một hệ thống. Mỗi người đăng nhập bằng tài khoản riêng và chỉ thấy các phân hệ của vai trò mình.</p>
+  </div>
+
+  <div class="grid" style="margin-top:20px;">
+    <div class="box">
+      <h3>1. Đăng nhập</h3>
+      <ol class="steps">
+        <li>Mở <span class="kbd">crm.pure.vn</span> trên máy tính hoặc điện thoại.</li>
+        <li>Nhập email hoặc mã nhân viên và mật khẩu quản trị viên cấp.</li>
+        <li>Nếu tài khoản bật xác thực 2 lớp, nhập mã OTP gửi qua Zalo/SMS.</li>
+      </ol>
+    </div>
+    <div class="box">
+      <h3>2. Cài lên điện thoại</h3>
+      <ol class="steps">
+        <li>Mở trang bằng Chrome (Android) hoặc Safari (iPhone).</li>
+        <li>Chọn <b>Thêm vào màn hình chính</b>.</li>
+        <li>Mở CRM từ biểu tượng như một ứng dụng.</li>
+      </ol>
+    </div>
+    <div class="box">
+      <h3>3. Làm quen màn hình</h3>
+      <ol class="steps">
+        <li>Thanh menu trên cùng là các phân hệ.</li>
+        <li>Chuông thông báo: việc cần chú ý (đơn chờ duyệt, nợ quá hạn, hàng cận date).</li>
+        <li>Bấm vào một dòng trong danh sách để mở chi tiết bên phải.</li>
+      </ol>
+    </div>
+  </div>
+
+  <figure style="margin-top:20px;">
+    <img src="img/02-dashboard.jpg" alt="Trang Tổng quan: doanh thu, đơn hàng, khách mua, công nợ và các cảnh báo" loading="lazy">
+    <figcaption>Trang Tổng quan sau khi đăng nhập (vai trò quản lý).</figcaption>
+  </figure>
+
+  <div class="table-wrap" style="margin-top:20px;">
+    <table>
+      <thead><tr><th>Vai trò</th><th>Mở vào</th><th>Phân hệ được dùng</th></tr></thead>
+      <tbody>
+        <tr><td>Nhân viên kinh doanh</td><td>Kinh doanh</td><td>Tổng quan, Kinh doanh, Khách hàng, Đơn hàng, Sản phẩm</td></tr>
+        <tr><td>Quản lý kinh doanh</td><td>Tổng quan</td><td>Tất cả trừ Marketing</td></tr>
+        <tr><td>Kế toán công nợ</td><td>Đơn hàng</td><td>Tổng quan, Đơn hàng, Khách hàng, Sản phẩm, Kho</td></tr>
+        <tr><td>Thủ kho</td><td>Kho hàng</td><td>Kho, Sản phẩm, Đơn hàng</td></tr>
+        <tr><td>CSKH & bán online</td><td>Khách hàng</td><td>Tổng quan, Khách hàng, Đơn hàng, Sản phẩm, Hội viên, CSKH, Tin nhắn</td></tr>
+        <tr><td>Marketing</td><td>Marketing</td><td>Tổng quan, Marketing, Hội viên, Khách hàng, Sản phẩm</td></tr>
+        <tr><td>Quản trị / Ban Giám đốc</td><td>Tổng quan</td><td>Tất cả, kèm quản lý tài khoản, kho, cấu hình</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ============================================================ VAI TRÒ -->
+<section id="vai-tro" data-view hidden>
+  <div class="prose">
+    <h2>Hướng dẫn theo vai trò</h2>
+    <p class="muted">Chọn vai trò của bạn. Mỗi thao tác có các bước và ảnh màn hình tương ứng.</p>
+  </div>
+  <div class="role-pick" role="group" aria-label="Chọn vai trò" style="margin-top:16px;">
+    <button type="button" data-role="sales" aria-pressed="true">Nhân viên kinh doanh</button>
+    <button type="button" data-role="manager" aria-pressed="false">Quản lý kinh doanh</button>
+    <button type="button" data-role="accountant" aria-pressed="false">Kế toán</button>
+    <button type="button" data-role="warehouse" aria-pressed="false">Thủ kho</button>
+    <button type="button" data-role="cskh" aria-pressed="false">CSKH & bán online</button>
+    <button type="button" data-role="marketing" aria-pressed="false">Marketing</button>
+    <button type="button" data-role="admin" aria-pressed="false">Quản trị</button>
+  </div>
+
+  <!-- ---------------- Sales -->
+  <div data-role-panel="sales" style="display:flex;flex-direction:column;gap:18px;margin-top:20px;">
+    <div class="box task">
+      <div class="prose">
+        <h3>Đi tuyến và check-in điểm bán</h3>
+        <ol class="steps">
+          <li>Vào <b>Kinh doanh › Viếng thăm</b>. Danh sách là tuyến hôm nay.</li>
+          <li>Đến cửa hàng, bấm <b>Check-in</b> và cho phép trình duyệt lấy vị trí.</li>
+          <li>Lần đầu ghé điểm chưa có toạ độ: chọn lưu vị trí hiện tại làm vị trí điểm bán.</li>
+          <li>Điểm không ghé được: bấm <b>Bỏ lỡ</b>. Cần đường đi: bấm <b>Chỉ đường</b>.</li>
+        </ol>
+        <p class="note">Check-in cách điểm bán quá 300 m sẽ bị gắn cờ <b>Cảnh báo vị trí</b> để quản lý xem lại.</p>
+      </div>
+      <figure class="phone"><img src="img/22-mobile-visits.jpg" alt="Danh sách viếng thăm trên điện thoại với nút Check-in, Bỏ lỡ, Chỉ đường" loading="lazy"><figcaption>Viếng thăm trên điện thoại.</figcaption></figure>
+    </div>
+
+    <div class="box task">
+      <div class="prose">
+        <h3>Lên đơn tại điểm bán</h3>
+        <ol class="steps">
+          <li>Sau khi check-in, bấm <b>Lên đơn</b> trên thẻ viếng thăm (đơn tự gắn với lần viếng thăm).</li>
+          <li>Chọn sản phẩm trong ô <b>Thêm sản phẩm</b>, sửa số lượng. Giá tự lấy theo bảng giá của khách.</li>
+          <li>Nếu có khuyến mãi phù hợp, hệ thống tự gợi ý trong khung xanh. Chọn hoặc bỏ.</li>
+          <li>Khách trả tiền ngay: nhập <b>Thanh toán ngay</b> và hình thức. Phần còn lại ghi công nợ theo số ngày nợ của khách.</li>
+          <li>Bấm <b>Tạo đơn</b>. Nút đổi thành <b>Gửi duyệt</b> khi đơn cần quản lý duyệt.</li>
+        </ol>
+      </div>
+      <figure><img src="img/05-order-form.jpg" alt="Form tạo đơn hàng với sản phẩm, chiết khấu, phí giao, thanh toán ngay và dùng điểm" loading="lazy"><figcaption>Form tạo đơn.</figcaption></figure>
+    </div>
+
+    <div class="box task noimg">
+      <div class="prose">
+        <h3>Kết thúc viếng thăm và thu nợ</h3>
+        <ol class="steps">
+          <li>Bấm <b>Hoàn thành</b> trên thẻ viếng thăm.</li>
+          <li>Ghi <b>Kết quả</b> (có đơn, hẹn lại, không nhu cầu…) và ghi chú tồn kho, trưng bày, đối thủ.</li>
+          <li>Thu tiền tại điểm: nhập <b>Tiền thu nợ tại điểm</b> và hình thức. Tiền tự trừ vào các đơn nợ có hạn sớm nhất.</li>
+          <li>Thu nhiều hơn số nợ: phần thừa được giữ làm <b>số dư trả trước</b> của khách, dùng cho đơn sau.</li>
+        </ol>
+      </div>
+    </div>
+
+    <div class="box task">
+      <div class="prose">
+        <h3>Tạo khách hàng mới</h3>
+        <ol class="steps">
+          <li>Vào <b>Khách hàng</b>, gõ số điện thoại vào ô tìm kiếm trước để chắc chắn khách chưa có.</li>
+          <li>Bấm <b>Thêm khách hàng</b>, chọn <b>B2B</b> (điểm bán, đại lý, NPP) hoặc <b>B2C</b> (người tiêu dùng).</li>
+          <li>Với B2B: chọn <b>Loại khách sỉ</b>, tuyến bán hàng, tần suất viếng thăm. Bảng giá tự theo loại khách.</li>
+          <li>Hạn mức nợ và số ngày nợ do quản lý hoặc kế toán đặt, sales không sửa được.</li>
+        </ol>
+      </div>
+      <figure><img src="img/03-customers.jpg" alt="Danh sách khách hàng với bộ lọc B2B, B2C và ô tìm kiếm" loading="lazy"><figcaption>Danh sách khách hàng.</figcaption></figure>
+    </div>
+
+    <div class="box task noimg">
+      <div class="prose">
+        <h3>Xem KPI của mình</h3>
+        <ol class="steps">
+          <li>Vào <b>Kinh doanh › KPI & Chỉ tiêu</b>.</li>
+          <li>Xem doanh số so với chỉ tiêu tháng, số lượt viếng thăm, tỉ lệ có đơn, khách mới.</li>
+          <li>Tab <b>Điểm bán ngưng đặt</b>: các điểm lâu chưa đặt hàng so với tần suất, nên ưu tiên ghé.</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+
+  <!-- ---------------- Manager -->
+  <div data-role-panel="manager" hidden style="display:flex;flex-direction:column;gap:18px;margin-top:20px;">
+    <div class="box task">
+      <div class="prose">
+        <h3>Duyệt đơn</h3>
+        <ol class="steps">
+          <li>Trên Tổng quan, bấm thẻ <b>đơn chờ duyệt</b>, hoặc vào <b>Đơn hàng › Chờ duyệt</b>.</li>
+          <li>Mở đơn, đọc lý do trong khung vàng: vượt hạn mức, chiết khấu trên 10%, hoặc nợ quá hạn trên 30 ngày.</li>
+          <li>Bấm <b>Duyệt đơn</b>. Kho được trừ ngay khi duyệt.</li>
+          <li>Không đồng ý: bấm <b>Sửa đơn</b> để giảm chiết khấu, hoặc <b>Huỷ</b> và ghi lý do.</li>
+        </ol>
+      </div>
+      <figure><img src="img/07-order-approval.jpg" alt="Chi tiết đơn chờ duyệt với lý do và các nút Duyệt đơn, Sửa đơn, Huỷ" loading="lazy"><figcaption>Đơn chờ duyệt.</figcaption></figure>
+    </div>
+    <div class="box task">
+      <div class="prose">
+        <h3>Lên tuyến và giao chỉ tiêu</h3>
+        <ol class="steps">
+          <li><b>Kinh doanh › Viếng thăm › Lên lịch viếng thăm</b>: chọn nhân viên, ngày, mục đích và nhiều điểm bán cùng lúc.</li>
+          <li><b>KPI & Chỉ tiêu</b>: nhập doanh số, số viếng thăm, khách mới cho từng người. Dùng <b>Chép từ tháng trước</b> để đỡ nhập lại.</li>
+          <li>Theo dõi tỉ lệ đạt và cờ check-in xa điểm bán.</li>
+        </ol>
+      </div>
+      <figure><img src="img/17-kpi.jpg" alt="Bảng KPI theo nhân viên: doanh số, chỉ tiêu, viếng thăm, tỉ lệ có đơn" loading="lazy"><figcaption>KPI & Chỉ tiêu.</figcaption></figure>
+    </div>
+    <div class="box task">
+      <div class="prose">
+        <h3>Đọc Tổng quan và lãi gộp</h3>
+        <ol class="steps">
+          <li>Chọn khoảng thời gian 7, 30 hoặc 90 ngày.</li>
+          <li>Xem doanh thu B2B/B2C, tuổi nợ, sản phẩm và khách hàng mua nhiều.</li>
+          <li>Khung <b>Lãi gộp</b>: đổi nhóm theo sản phẩm, khách, nhân viên hoặc tháng. Biên dưới 15% được tô màu cảnh báo.</li>
+        </ol>
+      </div>
+      <figure><img src="img/02-dashboard.jpg" alt="Tổng quan kinh doanh" loading="lazy"><figcaption>Tổng quan.</figcaption></figure>
+    </div>
+  </div>
+
+  <!-- ---------------- Accountant -->
+  <div data-role-panel="accountant" hidden style="display:flex;flex-direction:column;gap:18px;margin-top:20px;">
+    <div class="box task">
+      <div class="prose">
+        <h3>Ghi nhận thanh toán</h3>
+        <ol class="steps">
+          <li>Mở đơn, bấm <b>Ghi nhận thanh toán</b>.</li>
+          <li>Nhập số tiền (không được lớn hơn số còn nợ), hình thức và mã giao dịch.</li>
+          <li>Chuyển khoản có ghi mã đơn <span class="kbd">DH-YYMMDD-NNNN</span> được khớp tự động qua webhook ngân hàng, không cần nhập tay.</li>
+          <li>Khách trả bằng số dư trả trước: chọn hình thức <b>Số dư khách hàng</b>.</li>
+        </ol>
+      </div>
+      <figure><img src="img/09-payment.jpg" alt="Hộp thoại thu tiền đơn hàng với số tiền, hình thức và mã giao dịch" loading="lazy"><figcaption>Thu tiền đơn hàng.</figcaption></figure>
+    </div>
+    <div class="box task">
+      <div class="prose">
+        <h3>Theo dõi công nợ</h3>
+        <ol class="steps">
+          <li>Vào <b>Đơn hàng › Công nợ</b>: tổng nợ, nợ quá hạn, theo khách và tuổi nợ.</li>
+          <li>Mở hồ sơ khách, tab <b>Công nợ</b> để xem từng đơn còn nợ.</li>
+          <li>Khách nộp tiền trước: hồ sơ khách › <b>Nạp tiền trước</b>, có thể tick cấn trừ ngay vào nợ hiện tại.</li>
+        </ol>
+      </div>
+      <figure><img src="img/10-receivables.jpg" alt="Màn hình công nợ phải thu theo khách hàng" loading="lazy"><figcaption>Công nợ.</figcaption></figure>
+    </div>
+    <div class="box task">
+      <div class="prose">
+        <h3>Huỷ, trả hàng và hoàn tiền</h3>
+        <ol class="steps">
+          <li>Đơn đang giao hoặc đã giao: <b>Trả một phần</b> (nhập số lượng từng dòng) hoặc <b>Trả cả đơn</b>.</li>
+          <li>Nếu khách đã trả tiền, chọn cách xử lý: hoàn tiền mặt, hoàn chuyển khoản, giữ làm số dư, hoặc bù trừ vào đơn còn nợ.</li>
+          <li>Hàng tự nhập lại đúng lô; điểm thưởng được tính lại.</li>
+        </ol>
+      </div>
+      <figure><img src="img/08-order-delivered.jpg" alt="Đơn đã giao với nút Ghi nhận thanh toán, Trả một phần, Trả cả đơn, In phiếu" loading="lazy"><figcaption>Đơn đã giao.</figcaption></figure>
+    </div>
+    <div class="box task noimg">
+      <div class="prose">
+        <h3>In chứng từ và hoá đơn điện tử</h3>
+        <ol class="steps">
+          <li>Trong đơn: <b>In phiếu giao hàng</b> (có lô, HSD, chỗ ký) hoặc <b>In hoá đơn bán hàng</b> (tách VAT, số tiền bằng chữ). Chọn <i>Lưu thành PDF</i> trong hộp in nếu cần file.</li>
+          <li><b>Xuất hoá đơn điện tử</b>: kiểm tra tên đơn vị, mã số thuế, email rồi bấm <b>Phát hành</b>.</li>
+        </ol>
+        <p class="note">Khi chưa kết nối nhà cung cấp hoá đơn điện tử, hệ thống chỉ tạo hoá đơn <b>mô phỏng</b> (ghi rõ trên đơn), không gửi cơ quan thuế.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ---------------- Warehouse -->
+  <div data-role-panel="warehouse" hidden style="display:flex;flex-direction:column;gap:18px;margin-top:20px;">
+    <div class="box task">
+      <div class="prose">
+        <h3>Nhập kho theo lô</h3>
+        <ol class="steps">
+          <li><b>Kho hàng › Nhập kho</b>. Chọn loại nhập và nhà cung cấp.</li>
+          <li>Mỗi dòng: sản phẩm, <b>số lô</b>, ngày sản xuất, <b>hạn sử dụng</b>, số lượng, giá vốn.</li>
+          <li>Có nhiều kho: chọn <b>Nhập vào kho</b>.</li>
+          <li>Bấm <b>Lưu phiếu nhập</b>. Phiếu có mã <span class="kbd">PN-…</span>.</li>
+        </ol>
+        <p class="note">Hàng có đơn đặt NCC thì nhận qua tab <b>Đặt hàng NCC</b> để theo dõi số còn thiếu.</p>
+      </div>
+      <figure><img src="img/14-receipt.jpg" alt="Phiếu nhập kho với số lô, ngày sản xuất, hạn sử dụng, số lượng, giá vốn" loading="lazy"><figcaption>Phiếu nhập kho.</figcaption></figure>
+    </div>
+    <div class="box task">
+      <div class="prose">
+        <h3>Theo dõi hạn dùng và xuất huỷ</h3>
+        <ol class="steps">
+          <li>Tab <b>Hạn sử dụng › Cần xử lý</b>: lô cận date và lô hết hạn.</li>
+          <li>Lô hết hạn: bấm <b>Xuất huỷ</b>, ghi người xác nhận huỷ.</li>
+          <li>Lô cận date: báo marketing chạy khuyến mãi đẩy hàng.</li>
+          <li>Có khiếu nại: bấm <b>Truy xuất</b> để thấy lô đã giao cho khách nào.</li>
+        </ol>
+      </div>
+      <figure><img src="img/13-expiry.jpg" alt="Danh sách lô cận date và hết hạn với nút Truy xuất và Xuất huỷ" loading="lazy"><figcaption>Hạn sử dụng.</figcaption></figure>
+    </div>
+    <div class="box task">
+      <div class="prose">
+        <h3>Đặt hàng nhà cung cấp</h3>
+        <ol class="steps">
+          <li>Tab <b>Đặt hàng NCC</b>: bảng <b>Gợi ý đặt hàng</b> liệt kê sản phẩm dưới mức tồn tối thiểu.</li>
+          <li>Bấm <b>Tạo đơn từ gợi ý</b> hoặc <b>Đơn mới</b>, nhập nhà cung cấp, số lượng, giá nhập.</li>
+          <li>Hàng về: bấm <b>Nhận hàng</b>, nhập số lô, HSD, số thực nhận. Nhận thiếu thì lần sau nhận tiếp.</li>
+        </ol>
+      </div>
+      <figure><img src="img/15-purchase.jpg" alt="Tab đặt hàng nhà cung cấp với gợi ý đặt hàng" loading="lazy"><figcaption>Đặt hàng NCC.</figcaption></figure>
+    </div>
+    <div class="box task noimg">
+      <div class="prose">
+        <h3>Kiểm kê và chuyển kho</h3>
+        <ol class="steps">
+          <li><b>Kiểm kê</b>: chọn sản phẩm, nhập số thực tế từng lô. Chênh lệch thành phiếu <span class="kbd">KK-…</span>.</li>
+          <li><b>Chuyển kho</b> (khi có từ 2 kho): chọn kho đi, kho đến, lô và số lượng. Phiếu <span class="kbd">CK-…</span> giữ nguyên số lô, HSD và giá vốn.</li>
+          <li>Thẻ kho: tab <b>Thẻ kho</b>, lọc theo sản phẩm, loại phiếu, kho.</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+
+  <!-- ---------------- CSKH -->
+  <div data-role-panel="cskh" hidden style="display:flex;flex-direction:column;gap:18px;margin-top:20px;">
+    <div class="box task">
+      <div class="prose">
+        <h3>Trả lời tin nhắn Zalo / Facebook</h3>
+        <ol class="steps">
+          <li>Vào <b>Tin nhắn</b>. Hội thoại mới có số chưa đọc.</li>
+          <li>Mở hội thoại, gõ trả lời. Tin gửi đi qua Zalo OA hoặc Messenger của công ty.</li>
+          <li>Gắn hội thoại với khách hàng để thấy lịch sử mua và điểm hội viên.</li>
+        </ol>
+      </div>
+      <figure><img src="img/21-inbox.jpg" alt="Hộp thư đa kênh Zalo OA và Facebook" loading="lazy"><figcaption>Tin nhắn.</figcaption></figure>
+    </div>
+    <div class="box task noimg">
+      <div class="prose">
+        <h3>Lên đơn cho khách lẻ</h3>
+        <ol class="steps">
+          <li>Mở hồ sơ khách, bấm <b>Tạo đơn</b>. Chọn kênh bán (Zalo, Facebook, Hotline…).</li>
+          <li>Khách có điểm: nhập số điểm muốn dùng trong <b>Dùng điểm</b> (1 điểm = 100đ).</li>
+          <li>Khách chuyển khoản trước: nhập tiền và hình thức. Đơn đủ tiền và đã giao thì khách được tích điểm.</li>
+        </ol>
+      </div>
+    </div>
+    <div class="box task">
+      <div class="prose">
+        <h3>Tiếp nhận khiếu nại</h3>
+        <ol class="steps">
+          <li><b>CSKH › Tạo phiếu</b>: chọn khách, loại phản ánh, mức ưu tiên (SLA 30 phút đến 24 giờ), mã đơn liên quan.</li>
+          <li>Xử lý, ghi <b>Hướng xử lý</b>, voucher hoặc bồi hoàn nếu có, chuyển trạng thái.</li>
+          <li>Phiếu quá hạn SLA hiện cảnh báo đỏ và vào báo cáo cuối ngày.</li>
+        </ol>
+      </div>
+      <figure><img src="img/20-care.jpg" alt="Danh sách phiếu CSKH với trạng thái và SLA" loading="lazy"><figcaption>CSKH & khiếu nại.</figcaption></figure>
+    </div>
+  </div>
+
+  <!-- ---------------- Marketing -->
+  <div data-role-panel="marketing" hidden style="display:flex;flex-direction:column;gap:18px;margin-top:20px;">
+    <div class="box task">
+      <div class="prose">
+        <h3>Phân khúc khách và gửi chiến dịch</h3>
+        <ol class="steps">
+          <li>Vào <b>Marketing</b>. Khách được chia theo RFM 12 tháng: VIP, Trung thành, Có nguy cơ rời bỏ, Ngủ đông…</li>
+          <li>Chọn phân khúc, chọn kênh ZNS hoặc SMS, mẫu tin và nội dung.</li>
+          <li>Gửi; xem kết quả trong <b>Lịch sử chiến dịch</b>. Khách đã từ chối nhận tin sẽ tự bị bỏ qua.</li>
+        </ol>
+      </div>
+      <figure><img src="img/18-marketing.jpg" alt="Màn hình marketing với phân khúc RFM và chiến dịch" loading="lazy"><figcaption>Marketing.</figcaption></figure>
+    </div>
+    <div class="box task noimg">
+      <div class="prose">
+        <h3>Tạo chương trình khuyến mãi</h3>
+        <ol class="steps">
+          <li>Marketing › <b>Chương trình khuyến mãi</b> › thêm mới. Nhập mã CTKM, tên, thời gian.</li>
+          <li>Hình thức: giảm %, giảm tiền, hoặc mua X tặng Y.</li>
+          <li>Giới hạn theo loại khách, giá trị đơn tối thiểu, số lượt mỗi khách, tổng lượt.</li>
+          <li>Khi sales lên đơn, CTKM phù hợp tự hiện để chọn. Chiết khấu từ CTKM không cần quản lý duyệt.</li>
+        </ol>
+      </div>
+    </div>
+    <div class="box task">
+      <div class="prose">
+        <h3>Hội viên và nhắc mua lại</h3>
+        <ol class="steps">
+          <li><b>Hội viên</b>: hạng Thành viên, Bạc, Vàng, Kim cương theo điểm tích luỹ.</li>
+          <li>Danh sách <b>nhắc mua lại</b>: khách sắp dùng hết sản phẩm theo chu kỳ của từng sản phẩm.</li>
+          <li>Chọn khách và gửi tin nhắc qua ZNS/SMS.</li>
+        </ol>
+      </div>
+      <figure><img src="img/19-loyalty.jpg" alt="Màn hình hội viên và nhắc mua lại" loading="lazy"><figcaption>Hội viên.</figcaption></figure>
+    </div>
+  </div>
+
+  <!-- ---------------- Admin -->
+  <div data-role-panel="admin" hidden style="display:flex;flex-direction:column;gap:18px;margin-top:20px;">
+    <div class="box task noimg">
+      <div class="prose">
+        <h3>Tài khoản nhân viên</h3>
+        <ol class="steps">
+          <li>Menu tài khoản (góc phải) › quản lý nhân viên. Thêm tài khoản: tên, email, số điện thoại, <b>vai trò</b>, chi nhánh.</li>
+          <li>Bật <b>xác thực 2 lớp (OTP)</b> cho tài khoản quản lý và kế toán.</li>
+          <li>Nhân viên nghỉ: khoá tài khoản, chuyển khách phụ trách cho người khác. Không xoá để giữ lịch sử.</li>
+        </ol>
+      </div>
+    </div>
+    <div class="box task noimg">
+      <div class="prose">
+        <h3>Danh mục và cấu hình</h3>
+        <ol class="steps">
+          <li><b>Sản phẩm</b>: giá theo từng kênh (lẻ, NPP, đại lý cấp 1–2, GT, MT), VAT, giá vốn, chu kỳ mua lại, tồn tối thiểu.</li>
+          <li><b>Kho hàng › Kho</b>: thêm kho và gắn với chi nhánh để đơn tự xuất đúng kho.</li>
+          <li>Kết nối Zalo OA, SMS, email, cổng thanh toán trong phần cấu hình tích hợp.</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ QUY TRÌNH -->
+<section id="quy-trinh" data-view hidden>
+  <div class="prose">
+    <h2>Quy trình nghiệp vụ</h2>
+    <p class="muted">Năm luồng chính. Ô vàng là bước hệ thống tự làm.</p>
+  </div>
+
+  <div class="box" style="margin-top:20px;">
+    <h3>1. Khách mới → đơn hàng → thu tiền</h3>
+    <pre class="mermaid">
+flowchart LR
+  A[Gặp khách / nhận yêu cầu] --> B{Tìm theo SĐT<br/>đã có khách?}
+  B -- Chưa --> C[Tạo khách hàng<br/>B2B hoặc B2C]
+  B -- Có --> D[Lên đơn]
+  C --> D
+  D --> E{Vượt hạn mức, CK > 10%<br/>hoặc nợ quá hạn?}
+  E -- Có --> F[Chờ duyệt<br/>QLKD / Kế toán]
+  F -- Duyệt --> G
+  F -- Sửa / Huỷ --> D
+  E -- Không --> G[Đã xác nhận<br/>tự xuất kho FEFO]
+  G --> H[In phiếu giao hàng<br/>Đang giao]
+  H --> I[Đã giao]
+  I --> J{Đã thu đủ?}
+  J -- Chưa --> K[Ghi nhận thanh toán<br/>hoặc CK tự khớp mã đơn]
+  K --> J
+  J -- Đủ --> L[Hoàn tất<br/>khách lẻ được tích điểm]
+  classDef auto fill:#FFF3B0,stroke:#C9A100,color:#0B2E2D;
+  class G,L auto;
+    </pre>
+  </div>
+
+  <div class="box">
+    <h3>2. Một lượt viếng thăm điểm bán</h3>
+    <pre class="mermaid">
+flowchart LR
+  A[QLKD lên tuyến] --> B[Sales mở Viếng thăm]
+  B --> C{Ghé được?}
+  C -- Không --> D[Bỏ lỡ]
+  C -- Có --> E[Check-in GPS]
+  E --> F{Cách điểm bán > 300 m?}
+  F -- Có --> G[Gắn cờ cảnh báo vị trí]
+  F -- Không --> H
+  G --> H{Khách đặt hàng?}
+  H -- Có --> I[Lên đơn từ thẻ viếng thăm]
+  H -- Không --> J
+  I --> J[Hoàn thành: kết quả,<br/>tiền thu nợ, ghi chú]
+  J --> K[Tiền thu trừ vào đơn nợ cũ nhất<br/>thừa thì giữ làm số dư]
+  classDef auto fill:#FFF3B0,stroke:#C9A100,color:#0B2E2D;
+  class G,K auto;
+    </pre>
+  </div>
+
+  <div class="box">
+    <h3>3. Chăm sóc sau bán hàng (khách lẻ)</h3>
+    <p class="muted" style="font-size:14px;">Tương ứng luồng "đăng ký → khám → kết quả → chăm sóc sau khám" của mô hình phòng khám, áp dụng cho bán tinh dầu.</p>
+    <pre class="mermaid">
+flowchart LR
+  A[Khách nhắn Zalo / FB] --> B[CSKH tư vấn trong Tin nhắn]
+  B --> C[Tạo / gắn hồ sơ khách]
+  C --> D[Lên đơn, dùng điểm nếu có]
+  D --> E[Giao hàng + thu đủ tiền]
+  E --> F[Tích điểm, cập nhật hạng]
+  F --> G[Đến chu kỳ dùng hết sản phẩm]
+  G --> H[Danh sách nhắc mua lại]
+  H --> I[Gửi ZNS / SMS nhắc]
+  I --> D
+  classDef auto fill:#FFF3B0,stroke:#C9A100,color:#0B2E2D;
+  class F,G,H auto;
+    </pre>
+  </div>
+
+  <div class="box">
+    <h3>4. Khiếu nại, đổi trả</h3>
+    <pre class="mermaid">
+flowchart LR
+  A[Khách phản ánh] --> B[Tạo phiếu CSKH<br/>chọn mức ưu tiên SLA]
+  B --> C[Truy xuất lô từ đơn]
+  C --> D{Lỗi do hàng?}
+  D -- Không --> E[Giải thích, đóng phiếu]
+  D -- Có --> F[Trả một phần / cả đơn]
+  F --> G[Hàng về đúng lô]
+  F --> H{Khách đã trả tiền?}
+  H -- Có --> I[Hoàn tiền / giữ số dư /<br/>bù trừ đơn nợ]
+  H -- Không --> J[Giảm công nợ]
+  I --> K[Ghi hướng xử lý, đóng phiếu]
+  J --> K
+  classDef auto fill:#FFF3B0,stroke:#C9A100,color:#0B2E2D;
+  class G,J auto;
+    </pre>
+  </div>
+
+  <div class="box">
+    <h3>5. Nhập hàng và kiểm soát hạn dùng</h3>
+    <pre class="mermaid">
+flowchart LR
+  A[Tồn bán được ≤ mức tối thiểu] --> B[Gợi ý đặt hàng]
+  B --> C[Tạo đơn đặt NCC PO]
+  C --> D[Hàng về: Nhận hàng<br/>số lô + HSD]
+  D --> E[Tồn theo lô]
+  E --> F[Đơn bán xuất lô hạn gần nhất]
+  E --> G{Cận date?}
+  G -- Có --> H[Khuyến mãi đẩy hàng]
+  E --> I{Hết hạn?}
+  I -- Có --> J[Xuất huỷ]
+  classDef auto fill:#FFF3B0,stroke:#C9A100,color:#0B2E2D;
+  class A,B,F auto;
+    </pre>
+  </div>
+</section>
+
+<!-- ============================================================ CHEAT SHEET -->
+<section id="cheat-sheet" data-view hidden>
+  <div class="prose">
+    <h2>Cheat sheet</h2>
+    <p class="muted">Thao tác hay dùng nhất. Mở file <span class="kbd">docs/training/index.html</span> trong trình duyệt và in mục này ra 1–2 trang A4.</p>
+  </div>
+  <div class="cheat" style="margin-top:20px;">
+    <div class="box">
+      <h3>Đơn hàng</h3>
+      <ul>
+        <li>Tạo đơn: <b>Khách hàng › mở khách › Tạo đơn</b></li>
+        <li>Nút <b>Gửi duyệt</b> = đơn sẽ chờ quản lý</li>
+        <li>Sửa đơn: chỉ khi <span class="chip">Chờ duyệt</span></li>
+        <li>Giao: <b>Bắt đầu giao</b> › <b>Đã giao</b></li>
+        <li>In: <b>In phiếu giao hàng</b> / <b>In hoá đơn bán hàng</b></li>
+        <li>Trả hàng: <b>Trả một phần</b> hoặc <b>Trả cả đơn</b></li>
+      </ul>
+    </div>
+    <div class="box">
+      <h3>Tiền</h3>
+      <ul>
+        <li>Nội dung chuyển khoản: <span class="kbd">DH-YYMMDD-NNNN</span></li>
+        <li>Thu tiền: mở đơn › <b>Ghi nhận thanh toán</b></li>
+        <li>Thu tại điểm: viếng thăm › <b>Hoàn thành</b> › tiền thu nợ</li>
+        <li>Khách trả trước: hồ sơ khách › <b>Nạp tiền trước</b></li>
+        <li>Dùng số dư: hình thức <b>Số dư khách hàng</b></li>
+        <li>1 điểm hội viên = 100đ khi trừ vào đơn</li>
+      </ul>
+    </div>
+    <div class="box">
+      <h3>Viếng thăm</h3>
+      <ul>
+        <li><b>Kinh doanh › Viếng thăm</b></li>
+        <li><b>Check-in</b> tại điểm (bật định vị)</li>
+        <li><b>Lên đơn</b> ngay trên thẻ viếng thăm</li>
+        <li><b>Hoàn thành</b>: kết quả + tiền thu</li>
+        <li>Không ghé được: <b>Bỏ lỡ</b></li>
+        <li>Xa hơn 300 m: bị gắn cờ</li>
+      </ul>
+    </div>
+    <div class="box">
+      <h3>Kho</h3>
+      <ul>
+        <li>Nhập: <b>Kho hàng › Nhập kho</b>, luôn có số lô + HSD</li>
+        <li>Hết hạn: <b>Hạn sử dụng › Xuất huỷ</b></li>
+        <li>Khiếu nại: lô › <b>Truy xuất</b></li>
+        <li>Đặt NCC: <b>Đặt hàng NCC › Tạo đơn từ gợi ý</b></li>
+        <li>Mã phiếu: PN nhập · PX xuất · KK kiểm kê · CK chuyển kho · TH trả hàng · PO đặt NCC</li>
+      </ul>
+    </div>
+    <div class="box">
+      <h3>Khi nào đơn phải chờ duyệt</h3>
+      <ul>
+        <li>Khách sỉ vượt hạn mức nợ</li>
+        <li>Chiết khấu dòng hoặc đơn trên 10%</li>
+        <li>Khách sỉ có nợ quá hạn trên 30 ngày, mua nợ</li>
+        <li>Khuyến mãi của hệ thống và điểm hội viên không tính</li>
+      </ul>
+    </div>
+    <div class="box">
+      <h3>Trạng thái đơn</h3>
+      <ul>
+        <li><span class="chip sun">Chờ duyệt</span> chưa trừ kho, sửa được</li>
+        <li><span class="chip">Đã xác nhận</span> đã trừ kho</li>
+        <li><span class="chip">Đang giao</span> → <span class="chip">Đã giao</span></li>
+        <li><span class="chip">Đã huỷ</span> / <span class="chip">Trả hàng</span>: hàng về kho, tiền phải hoàn</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ VIDEO -->
+<section id="video" data-view hidden>
+  <div class="prose">
+    <h2>Video hướng dẫn</h2>
+    <p class="muted">Kịch bản cho 8 video ngắn. Quay màn hình theo từng bước (OBS hoặc công cụ quay màn hình của Windows), giọng đọc theo cột lời dẫn. Dùng dữ liệu mẫu, không quay dữ liệu khách thật.</p>
+    <p class="note">Mục này mới có kịch bản. Video cần được quay rồi gắn link vào đây: [link video 1] … [link video 8].</p>
+  </div>
+  <div style="display:flex;flex-direction:column;gap:14px;margin-top:20px;">
+    <div class="box video"><p class="dur">3 phút</p><div class="prose"><h3>V1. Đăng nhập và làm quen giao diện</h3><ol><li>Mở crm.pure.vn, đăng nhập, nhập OTP.</li><li>Giới thiệu thanh menu, chuông thông báo, tên và vai trò.</li><li>Bấm một dòng để mở ngăn chi tiết, đóng lại.</li><li>Cài lên màn hình chính điện thoại.</li></ol></div></div>
+    <div class="box video"><p class="dur">4 phút</p><div class="prose"><h3>V2. Một ngày đi tuyến (sales)</h3><ol><li>Mở Viếng thăm trên điện thoại.</li><li>Check-in một điểm bán, giải thích cờ 300 m.</li><li>Lên đơn từ thẻ viếng thăm, chọn khuyến mãi.</li><li>Hoàn thành, nhập tiền thu nợ.</li></ol></div></div>
+    <div class="box video"><p class="dur">4 phút</p><div class="prose"><h3>V3. Lên đơn và các trường hợp chờ duyệt</h3><ol><li>Tạo đơn bình thường, đơn xác nhận ngay.</li><li>Tạo đơn chiết khấu 15%, nút đổi thành Gửi duyệt.</li><li>Sửa đơn chờ duyệt về 5%, đơn tự xác nhận.</li><li>Quản lý duyệt một đơn vượt hạn mức.</li></ol></div></div>
+    <div class="box video"><p class="dur">4 phút</p><div class="prose"><h3>V4. Thu tiền, công nợ, số dư trả trước</h3><ol><li>Ghi nhận thanh toán một phần.</li><li>Giải thích chuyển khoản ghi mã đơn tự khớp.</li><li>Xem công nợ và tuổi nợ.</li><li>Nạp tiền trước cho khách và dùng số dư trả đơn.</li></ol></div></div>
+    <div class="box video"><p class="dur">3 phút</p><div class="prose"><h3>V5. Trả hàng và hoàn tiền</h3><ol><li>Trả một phần: nhập số lượng, lý do.</li><li>Chọn cách xử lý tiền thừa.</li><li>Kiểm tra hàng đã về đúng lô trên thẻ kho.</li></ol></div></div>
+    <div class="box video"><p class="dur">5 phút</p><div class="prose"><h3>V6. Kho: nhập lô, hạn dùng, đặt hàng NCC</h3><ol><li>Nhập kho với số lô và HSD.</li><li>Xem tab Hạn sử dụng, xuất huỷ lô hết hạn.</li><li>Truy xuất lô khi có khiếu nại.</li><li>Tạo đơn đặt NCC từ gợi ý, nhận hàng hai lần.</li></ol></div></div>
+    <div class="box video"><p class="dur">4 phút</p><div class="prose"><h3>V7. CSKH: tin nhắn, đơn khách lẻ, khiếu nại</h3><ol><li>Trả lời tin nhắn Zalo trong hộp thư.</li><li>Lên đơn cho khách lẻ, dùng điểm.</li><li>Tạo phiếu khiếu nại, đóng phiếu.</li></ol></div></div>
+    <div class="box video"><p class="dur">4 phút</p><div class="prose"><h3>V8. Marketing và hội viên</h3><ol><li>Đọc phân khúc RFM.</li><li>Tạo chương trình mua 2 tặng 1.</li><li>Gửi chiến dịch nhắc mua lại qua ZNS.</li></ol></div></div>
+  </div>
+</section>
+
+<!-- ============================================================ FAQ -->
+<section id="faq" data-view hidden>
+  <div class="prose">
+    <h2>Câu hỏi thường gặp và cách xử lý lỗi</h2>
+    <p class="muted">Dòng chữ đỏ là thông báo hệ thống hiện ra. Bấm vào câu hỏi để xem cách xử lý.</p>
+  </div>
+  <div style="display:flex;flex-direction:column;gap:8px;margin-top:20px;">
+    <details><summary>Không đăng nhập được, hoặc không nhận được mã OTP</summary><div class="ans"><p>Kiểm tra lại email/mã nhân viên. Đăng nhập sai nhiều lần sẽ bị khoá tạm thời, đợi vài phút. Không nhận OTP: kiểm tra số điện thoại trong tài khoản đúng và còn dùng Zalo, bấm gửi lại. Quên mật khẩu: báo quản trị viên đặt lại.</p></div></details>
+    <details><summary>Tôi không thấy menu Kho / Marketing / …</summary><div class="ans"><p>Mỗi vai trò chỉ thấy các phân hệ của mình (xem bảng ở mục Bắt đầu). Nếu cần thêm quyền, quản lý gửi yêu cầu cho quản trị viên đổi vai trò.</p></div></details>
+    <details><summary><span class="err">Số điện thoại đã thuộc khách hàng KH-…</span></summary><div class="ans"><p>Khách đã có trong hệ thống. Tìm theo số điện thoại rồi dùng hồ sơ đó. Nếu khách thuộc nhân viên khác, nhờ quản lý chuyển người phụ trách.</p></div></details>
+    <details><summary><span class="err">Không đủ hàng: SKU cần N, còn M hàng còn hạn</span></summary><div class="ans"><p>Kho không còn đủ hàng bán được (hàng hết hạn không tính). Nếu thông báo có thêm "kho khác còn …", chọn <b>Xuất từ kho</b> khác trong form đơn hoặc nhờ thủ kho chuyển kho. Nếu không, giảm số lượng hoặc báo thủ kho nhập hàng.</p></div></details>
+    <details><summary>Vì sao đơn của tôi phải chờ duyệt?</summary><div class="ans"><p>Lý do ghi trong khung vàng của đơn: vượt hạn mức nợ, chiết khấu trên 10%, hoặc khách có nợ quá hạn trên 30 ngày. Bạn có thể <b>Sửa đơn</b> (giảm chiết khấu, thu trước một phần) để hết lý do, đơn sẽ tự xác nhận. Hoặc báo quản lý duyệt.</p></div></details>
+    <details><summary><span class="err">Chỉ sửa được đơn đang chờ duyệt</span></summary><div class="ans"><p>Đơn đã xác nhận đã trừ kho nên không sửa trực tiếp. Muốn thay đổi: huỷ đơn (cần quản lý hoặc kế toán) rồi tạo lại, hoặc dùng <b>Trả một phần</b> nếu hàng đã giao.</p></div></details>
+    <details><summary>Check-in bị gắn cờ "cảnh báo vị trí"</summary><div class="ans"><p>Vị trí lúc check-in cách vị trí đã lưu của điểm bán hơn 300 m. Kiểm tra đã bật định vị chính xác, đứng ngoài trời. Nếu vị trí lưu của điểm bán bị sai, báo quản lý cập nhật trong hồ sơ khách.</p></div></details>
+    <details><summary>Trình duyệt không cho lấy vị trí khi check-in</summary><div class="ans"><p>Vào cài đặt trình duyệt › Quyền trang web › Vị trí › cho phép crm.pure.vn. Trên iPhone: Cài đặt › Quyền riêng tư › Dịch vụ định vị › Safari › Khi dùng ứng dụng.</p></div></details>
+    <details><summary>Khách đã chuyển khoản nhưng đơn chưa ghi nhận</summary><div class="ans"><p>Tiền chỉ tự khớp khi nội dung chuyển khoản có mã đơn <span class="kbd">DH-…</span>. Nếu thiếu mã, kế toán ghi nhận tay bằng <b>Ghi nhận thanh toán</b>, nhập mã giao dịch ngân hàng. Chuyển thừa so với đơn: phần thừa vào số dư trả trước của khách.</p></div></details>
+    <details><summary><span class="err">Số tiền vượt quá công nợ còn lại</span></summary><div class="ans"><p>Không được ghi nhận nhiều hơn số còn nợ của đơn. Nếu khách trả gộp nhiều đơn, ghi từng đơn, hoặc dùng <b>Nạp tiền trước</b> có tick cấn trừ công nợ.</p></div></details>
+    <details><summary><span class="err">Khách chỉ còn N điểm</span></summary><div class="ans"><p>Số điểm nhập lớn hơn điểm khách đang có. Nhập lại tối đa N. Điểm chỉ được cộng khi đơn đã giao <b>và</b> đã thu đủ tiền.</p></div></details>
+    <details><summary><span class="err">Lô … đã có HSD …, khác …</span></summary><div class="ans"><p>Cùng một số lô của một sản phẩm phải có cùng hạn dùng. Kiểm tra lại số lô hoặc HSD trên bao bì. Nếu là lô mới, đặt số lô khác.</p></div></details>
+    <details><summary>Bấm In nhưng không thấy gì</summary><div class="ans"><p>Trình duyệt đã chặn cửa sổ bật lên. Bấm biểu tượng chặn popup ở thanh địa chỉ, chọn luôn cho phép crm.pure.vn, rồi bấm In lại. Muốn file PDF: trong hộp thoại in chọn <b>Lưu thành PDF</b>.</p></div></details>
+    <details><summary>Hoá đơn điện tử ghi "mô phỏng"</summary><div class="ans"><p>Hệ thống chưa kết nối nhà cung cấp hoá đơn điện tử, nên chỉ đánh số nháp, chưa gửi cơ quan thuế. Kế toán tiếp tục phát hành trên phần mềm hoá đơn hiện tại cho đến khi kết nối xong.</p></div></details>
+    <details><summary><span class="err">Kho còn hàng — chuyển hết hàng sang kho khác trước khi ngừng sử dụng</span></summary><div class="ans"><p>Chỉ ngừng được kho đã hết hàng. Dùng <b>Chuyển kho</b> để chuyển các lô còn lại sang kho khác trước.</p></div></details>
+    <details><summary><span class="err">Đây không phải đơn của bạn</span></summary><div class="ans"><p>Nhân viên kinh doanh chỉ xem và thao tác trên đơn mình tạo hoặc phụ trách. Cần xử lý đơn của người khác thì nhờ quản lý.</p></div></details>
+    <details><summary>Dữ liệu trên màn hình không cập nhật</summary><div class="ans"><p>Màn hình tự cập nhật khi người khác thay đổi. Nếu không, tải lại trang (kéo xuống trên điện thoại, F5 trên máy tính). Mạng yếu thì thao tác có thể chậm, đừng bấm nút nhiều lần.</p></div></details>
+    <details><summary>Báo lỗi cho bộ phận hỗ trợ thế nào?</summary><div class="ans"><p>Gửi: ảnh chụp màn hình có thông báo lỗi, mã đơn hoặc mã khách, các bước đang làm, giờ xảy ra. Đầu mối: [Tên người hỗ trợ] · [SĐT / Zalo].</p></div></details>
+  </div>
+</section>
+
+<p class="footer">Pure CRM · Tài liệu đào tạo nội bộ · Ảnh chụp màn hình dùng dữ liệu mẫu, không phải dữ liệu khách hàng thật. Các ngưỡng 10% chiết khấu, 30 ngày nợ quá hạn, 300 m check-in và 100đ/điểm là mặc định và có thể được công ty điều chỉnh.</p>
+
+</div>
+</main>
+
+<script>
+(function () {
+  var views = Array.prototype.slice.call(document.querySelectorAll('[data-view]'));
+  var links = Array.prototype.slice.call(document.querySelectorAll('nav.tabs a'));
+  function show() {
+    var id = (location.hash || '').slice(1);
+    if (!views.some(function (v) { return v.id === id; })) id = 'bat-dau';
+    views.forEach(function (v) { v.hidden = v.id !== id; });
+    links.forEach(function (a) { if (a.getAttribute('href') === '#' + id) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+    window.scrollTo(0, 0);
+  }
+  window.addEventListener('hashchange', show);
+  show();
+
+  var buttons = Array.prototype.slice.call(document.querySelectorAll('[data-role]'));
+  var panels = Array.prototype.slice.call(document.querySelectorAll('[data-role-panel]'));
+  function pick(role) {
+    buttons.forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-role') === role)); });
+    panels.forEach(function (p) { p.hidden = p.getAttribute('data-role-panel') !== role; });
+    try { localStorage.setItem('crm-training-role', role); } catch (e) {}
+  }
+  buttons.forEach(function (b) { b.addEventListener('click', function () { pick(b.getAttribute('data-role')); }); });
+  var saved = null;
+  try { saved = localStorage.getItem('crm-training-role'); } catch (e) {}
+  if (saved && buttons.some(function (b) { return b.getAttribute('data-role') === saved; })) pick(saved);
+})();
+</script>
