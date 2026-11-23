@@ -1,3 +1,4 @@
+import { dayOf } from '../dates';
 import type { Express, Request } from 'express';
 import { dbStore } from '../store';
 import { requirePerm, hasPerm, EXPORT_VIEW_PERM } from '../rbac';
@@ -40,7 +41,7 @@ const fmt = (s?: string) => {
   return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
 const inRange = (iso: string | undefined, from?: string, to?: string) => {
-  const d = (iso || '').slice(0, 10);
+  const d = iso ? dayOf(iso) : '';
   return (!from || d >= from) && (!to || d <= to);
 };
 
@@ -142,7 +143,7 @@ export function registerExportRoutes(app: Express): void {
       action: 'EXPORT', module: 'Báo cáo', ip: req.ip,
       details: `${kind} · ${rows.length} dòng${req.query.from || req.query.to ? ` · ${req.query.from || '…'} → ${req.query.to || '…'}` : ''}`,
     });
-    const stamp = new Date().toISOString().slice(0, 10);
+    const stamp = dayOf(new Date());
     res.set('Content-Type', 'text/csv; charset=utf-8');
     res.set('Content-Disposition', `attachment; filename="vitcrm-${FILE_LABEL[kind]}-${stamp}.csv"`);
     res.send(toCsv(header, rows));

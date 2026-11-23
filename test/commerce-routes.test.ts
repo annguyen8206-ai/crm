@@ -165,6 +165,53 @@ describe('orders', () => {
   });
 });
 
+describe('refunds, scoping and cost', () => {
+  it('records a refund when a paid order is returned, so the money does not vanish', async () => {
+    const p = await seedProduct();
+    const c = (await request(app).post('/api/customers').set(as('admin')).send({ name: 'Chị Mai', phone: '0900000010' })).body.customer;
+    const o = (await request(app).post('/api/orders').set(as('admin')).send({
+      customerId: c.id, items: [{ productId: p.id, quantity: 1 }], payment: { amount: 400_000, method: 'Tiền mặt' },
+    })).body.order;
+    const r = await request(app).post(`/api/orders/${o.id}/status`).set(as('admin')).send({ status: 'Đã huỷ', reason: 'Khách đổi ý', refundMethod: 'Chuyển khoản' });
+    expect(r.status).toBe(200);
+    expect(r.body.order).toMatchObject({ paidAmount: 0, refundedAmount: 400_000 });
+    expect(r.body.order.payments.at(-1)).toMatchObject({ amount: -400_000, method: 'Hoàn tiền (Chuyển khoản)' });
+    expect(r.body.order.payments.reduce((s: number, x: any) => s + x.amount, 0)).toBe(0);
+  });
+
+  it('nets a B2B return against the outlet\'s other open orders', async () => {
+    const p = await seedProduct();
+    const c = (await request(app).post('/api/customers').set(as('admin')).send({
+      type: 'B2B', name: 'NPP Bắc', phone: '0900000011', channel: 'Nhà phân phối', paymentTermDays: 30,
+    })).body.customer;
+    const paid = (await request(app).post('/api/orders').set(as('admin')).send({
+      customerId: c.id, items: [{ productId: p.id, quantity: 2 }], payment: { amount: 600_000, method: 'Chuyển khoản' },
+    })).body.order;
+    const open = (await request(app).post('/api/orders').set(as('admin')).send({ customerId: c.id, items: [{ productId: p.id, quantity: 1 }] })).body.order;
+    const r = await request(app).post(`/api/orders/${paid.id}/status`).set(as('admin')).send({ status: 'Đã huỷ', reason: 'Sai đơn', refundMethod: 'Bù trừ công nợ' });
+    expect(r.body.refund).toMatchObject({ amount: 600_000, refunded: 300_000 });
+    expect(dbStore.orders.find(x => x.id === open.id)).toMatchObject({ paidAmount: 300_000, paymentStatus: 'Đã thanh toán' });
+    expect(dbStore.customers[0].outstandingDebt).toBe(0);
+  });
+
+  it('a rep cannot open or cancel another rep\'s order', async () => {
+    const p = await seedProduct();
+    const c = (await request(app).post('/api/customers').set(as('admin')).send({ name: 'K2', phone: '0900000012' })).body.customer;
+    const o = (await request(app).post('/api/orders').set(as('Nhân viên kinh doanh', 'Bình')).send({ customerId: c.id, items: [{ productId: p.id, quantity: 1 }], salesRep: 'Bình' })).body.order;
+    expect((await request(app).get(`/api/orders/${o.id}`).set(as('Nhân viên kinh doanh', 'An'))).status).toBe(403);
+    expect((await request(app).post(`/api/orders/${o.id}/status`).set(as('Quản lý kinh doanh', 'Sếp')).send({ status: 'Đang giao' })).status).toBe(200);
+    expect((await request(app).get(`/api/orders/${o.id}`).set(as('Nhân viên kinh doanh', 'Bình'))).status).toBe(200);
+  });
+
+  it('hides cost price from sales reps but not from accounting', async () => {
+    await seedProduct({ cost: 150_000 });
+    const rep = await request(app).get('/api/products').set(as('Nhân viên kinh doanh', 'An'));
+    expect(rep.body.products[0].cost).toBeUndefined();
+    const acc = await request(app).get('/api/products').set(as('Kế toán'));
+    expect(acc.body.products[0].cost).toBe(150_000);
+  });
+});
+
 describe('visits', () => {
   it('plans, checks in with GPS distance and links an order on check-out', async () => {
     const p = await seedProduct();

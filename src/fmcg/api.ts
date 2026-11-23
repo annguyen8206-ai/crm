@@ -69,7 +69,8 @@ export const crm = {
       payment?: { amount: number; method: string; reference?: string };
     }) => request<{ order: Order; needsApproval: boolean }>('/orders', post(data)),
     approve: (id: string) => request<{ order: Order }>(`/orders/${id}/approve`, post({})),
-    setStatus: (id: string, status: Order['status'], reason?: string) => request<{ order: Order }>(`/orders/${id}/status`, post({ status, reason })),
+    setStatus: (id: string, status: Order['status'], reason?: string, refundMethod?: string) =>
+      request<{ order: Order; refund?: { amount: number; refunded: number; offset: Array<{ orderCode: string; amount: number }> } }>(`/orders/${id}/status`, post({ status, reason, refundMethod })),
     pay: (id: string, amount: number, method: string, reference?: string) => request<{ order: Order }>(`/orders/${id}/payments`, post({ amount, method, reference })),
   },
   receivables: () => request<{

@@ -14,6 +14,7 @@ import {
   pointsToCredit, tierForPoints, computeRfm, repurchaseDue, inactiveAccounts, distanceMeters,
   CHECKIN_MAX_DISTANCE_M, repKpis, commerceDashboard, addDays, ymd,
 } from '../commerce';
+import { dayOf, codeDay } from '../dates';
 
 const nowIso = () => new Date().toISOString();
 const actor = (req: Request) => req.authUser?.name || 'Hệ thống';
@@ -34,8 +35,7 @@ function nextCode(prefix: string, existing: string[], width = 6): string {
 }
 
 function orderCode(): string {
-  const d = new Date();
-  const prefix = `DH-${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-`;
+  const prefix = `DH-${codeDay()}-`;
   return nextCode(prefix, dbStore.orders.map(o => o.code), 4);
 }
 
@@ -108,7 +108,35 @@ export function allocateCollection(
   return { allocations, unallocated: left };
 }
 
-const CUSTOMER_EDITABLE: Array<keyof CustomerRecord> = [
+/**
+ * A cancelled / returned order that was (partly) paid: record where the money
+ * went so it doesn't silently vanish from the books. `Bù trừ công nợ` nets it
+ * against the customer's other open orders (oldest first); whatever is left —
+ * or everything, for any other method — is refunded to the customer.
+ * The order's payment history keeps a negative "Hoàn tiền" line.
+ */
+export function refundOrderPayments(o: OrderRecord, method: string, by: string) {
+  const amount = Math.round(o.paidAmount);
+  let offset: ReturnType<typeof allocateCollection> | undefined;
+  let refunded = amount;
+  if (method === 'Bù trừ công nợ') {
+    offset = allocateCollection(o.customerId, amount, 'Bù trừ công nợ', `Chuyển từ đơn ${o.code}`, by);
+    refunded = offset.unallocated;
+  }
+  const at = nowIso();
+  if (offset && amount - refunded > 0) {
+    o.payments.push({ id: `pay-${Date.now()}-o`, amount: -(amount - refunded), method: 'Bù trừ công nợ',
+      reference: offset.allocations.map(a => a.orderCode).join(', '), at, by });
+  }
+  if (refunded > 0) {
+    o.payments.push({ id: `pay-${Date.now()}-r`, amount: -refunded, method: `Hoàn tiền (${method === 'Bù trừ công nợ' ? 'Tiền mặt' : method})`, at, by });
+  }
+  o.refundedAmount = (o.refundedAmount || 0) + amount;
+  o.paidAmount = 0;
+  return { amount, refunded, offset: offset?.allocations || [] };
+}
+
+const CUSTOMER_EDITABLE:Array<keyof CustomerRecord> = [
   'name', 'phone', 'email', 'address', 'province', 'district', 'status', 'source', 'tags', 'assignedRep', 'notes',
   'gender', 'dob', 'companyName', 'taxCode', 'contactPerson', 'contactTitle', 'channel', 'parentDistributorId',
   'creditLimit', 'paymentTermDays', 'routeName', 'visitFrequency', 'location', 'priceTier',
@@ -313,7 +341,10 @@ export function registerCommerceRoutes(app: Express): void {
       rows = rows.filter(p => p.name.toLowerCase().includes(s) || p.sku.toLowerCase().includes(s) || (p.barcode || '').includes(s));
     }
     const p = pageOf(rows, req.query);
-    res.json({ products: p.page, total: p.total, limit: p.limit, offset: p.offset });
+    // Cost price (giá vốn) reveals margins — only finance, catalogue and warehouse roles see it.
+    const seesCost = hasPerm(req.authUser?.role, 'canViewFinancialBI', 'canManageProducts', 'canManageInventory');
+    const page = seesCost ? p.page : p.page.map(({ cost: _c, ...rest }) => rest);
+    res.json({ products: page, total: p.total, limit: p.limit, offset: p.offset });
   });
 
   app.post('/api/products', requirePerm('canManageProducts'), (req, res) => {
@@ -377,8 +408,8 @@ export function registerCommerceRoutes(app: Express): void {
     if (customerId) rows = rows.filter(o => o.customerId === customerId);
     if (type === 'B2B' || type === 'B2C') rows = rows.filter(o => o.customerType === type);
     if (salesRep) rows = rows.filter(o => o.salesRep === salesRep);
-    if (from) rows = rows.filter(o => o.createdAt.slice(0, 10) >= from);
-    if (to) rows = rows.filter(o => o.createdAt.slice(0, 10) <= to);
+    if (from) rows = rows.filter(o => dayOf(o.createdAt) >= from);
+    if (to) rows = rows.filter(o => dayOf(o.createdAt) <= to);
     if (search) {
       const s = search.toLowerCase().trim();
       rows = rows.filter(o => o.code.toLowerCase().includes(s) || o.customerName.toLowerCase().includes(s) || digitsOnly(o.customerPhone).includes(digitsOnly(s) || '§'));
@@ -392,6 +423,8 @@ export function registerCommerceRoutes(app: Express): void {
     const o = dbStore.orders.find(x => x.id === req.params.id || x.code === req.params.id);
     if (!o) return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
     if (!canAccessBranch(req, o.branchId)) return res.status(403).json({ error: 'Đơn hàng thuộc chi nhánh khác' });
+    // Same rule as the list: a field rep sees only their own orders.
+    if (isRep(req) && o.salesRep !== actor(req) && o.createdBy !== actor(req)) return res.status(403).json({ error: 'Đây không phải đơn của bạn' });
     res.json({ order: o });
   });
 
@@ -450,7 +483,7 @@ export function registerCommerceRoutes(app: Express): void {
       payments: upfront > 0 ? [{ id: `pay-${Date.now()}`, amount: upfront, method: str(body.payment?.method) || 'Tiền mặt', reference: str(body.payment?.reference), at: createdAt, by: actor(req) }] : [],
       status: reasons.length ? 'Chờ duyệt' : 'Đã xác nhận',
       approvalReasons: reasons.length ? reasons : undefined,
-      dueDate: c.type === 'B2B' && c.paymentTermDays ? addDays(createdAt.slice(0, 10), c.paymentTermDays) : createdAt.slice(0, 10),
+      dueDate: c.type === 'B2B' && c.paymentTermDays ? addDays(dayOf(createdAt), c.paymentTermDays) : dayOf(createdAt),
       deliveryAddress: str(body.deliveryAddress) || c.address,
       expectedDeliveryDate: str(body.expectedDeliveryDate, 10),
       visitId: str(body.visitId, 80),
@@ -495,12 +528,19 @@ export function registerCommerceRoutes(app: Express): void {
     const needed = TRANSITIONS[o.status]?.[to];
     if (!needed) return res.status(400).json({ error: `Không thể chuyển "${o.status}" → "${to}"` });
     if (!hasPerm(req.authUser?.role, needed)) return res.status(403).json({ error: 'Vai trò của bạn không được phép thực hiện thao tác này' });
+    if (isRep(req) && o.salesRep !== actor(req) && o.createdBy !== actor(req)) {
+      return res.status(403).json({ error: 'Đây không phải đơn của bạn' });
+    }
     const wasCommitted = isRevenueOrder(o);
     o.status = to;
     o.updatedAt = nowIso();
     if (to === 'Đã giao') o.deliveredAt = o.updatedAt;
+    let refund: ReturnType<typeof refundOrderPayments> | undefined;
     if (to === 'Đã huỷ' || to === 'Trả hàng') {
       o.cancelledReason = str(req.body?.reason, 500);
+      // Money already taken on this order must go somewhere — back to the
+      // customer, or netted against their other open orders.
+      if (o.paidAmount > 0) refund = refundOrderPayments(o, str(req.body?.refundMethod, 50) || 'Tiền mặt', actor(req));
       if (wasCommitted) releaseOrderStock(dbStore, o, to === 'Trả hàng' ? 'Nhập trả hàng' : 'Hoàn kho huỷ đơn', actor(req));
       // Returned goods: take back any loyalty points the order earned.
       if (o.pointsEarned) {
@@ -514,7 +554,7 @@ export function registerCommerceRoutes(app: Express): void {
     }
     creditPoints(o);
     recomputeCustomer(o.customerId);
-    res.json({ success: true, order: o });
+    res.json({ success: true, order: o, refund });
   });
 
   app.post('/api/orders/:id/payments', requirePerm('canManageOrders'), (req, res) => {

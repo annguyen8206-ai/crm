@@ -1,3 +1,4 @@
+import { dayOf } from '../dates';
 import type { Express } from 'express';
 import { dbStore, LeadDealRecord } from '../store';
 import { requirePerm } from '../rbac';
@@ -67,7 +68,7 @@ export function registerSalesRoutes(app: Express): void {
       source: text(d.source, 100) || 'Sales thị trường',
       notes: text(d.notes, 4000),
       followUpDate: /^\d{4}-\d{2}-\d{2}$/.test(String(d.followUpDate || '')) ? d.followUpDate : '',
-      createdAt: new Date().toISOString().slice(0, 10),
+      createdAt: dayOf(new Date()),
     };
     dbStore.leads.unshift(lead);
     res.status(201).json({ success: true, lead });

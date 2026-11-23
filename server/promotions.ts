@@ -10,6 +10,7 @@
  * Pure functions — the routes in server/routes/promotions.ts own the state.
  */
 import type { B2BChannel, CustomerRecord, OrderItem, OrderRecord, ProductRecord } from './commerce-types';
+import { dayOf } from './dates';
 import { priceFor, round } from './commerce';
 
 export type PromotionType = 'percent' | 'amount' | 'gift';
@@ -47,8 +48,7 @@ export type PromotionResult =
 const vnd = (n: number) => `${Math.round(n).toLocaleString('vi-VN')}đ`;
 
 /** Server-local calendar date (promotion windows are local days, not UTC days). */
-export const localYmd = (d = new Date()) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+export const localYmd = (d = new Date()) => dayOf(d);
 const counts = (o: OrderRecord) => o.status !== 'Đã huỷ' && o.status !== 'Trả hàng';
 
 export function promotionUses(code: string, orders: OrderRecord[], customerId?: string): number {

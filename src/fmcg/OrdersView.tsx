@@ -123,11 +123,12 @@ export function OrderDrawer({ order: o, onClose, onChanged, notify, can }: {
   const [payOpen, setPayOpen] = useState(false);
   const [reasonFor, setReasonFor] = useState<'Đã huỷ' | 'Trả hàng' | null>(null);
   const [reason, setReason] = useState('');
+  const [refundMethod, setRefundMethod] = useState('Tiền mặt');
   const balance = o.total - o.paidAmount;
   const live = o.status !== 'Đã huỷ' && o.status !== 'Trả hàng';
 
-  const setStatus = async (status: Order['status'], why?: string) => {
-    const r = await run(() => crm.orders.setStatus(o.id, status, why), `Đơn ${o.code}: ${status}`);
+  const setStatus = async (status: Order['status'], why?: string, refund?: string) => {
+    const r = await run(() => crm.orders.setStatus(o.id, status, why, refund), `Đơn ${o.code}: ${status}`);
     if (r) onChanged(r.order);
   };
 
@@ -220,7 +221,7 @@ export function OrderDrawer({ order: o, onClose, onChanged, notify, can }: {
             {o.payments.map(p => (
               <li key={p.id} className="py-2 flex justify-between text-sm gap-2">
                 <span>{fmtDateTime(p.at)} · {p.method}{p.reference ? ` · ${p.reference}` : ''}<span className="text-slate-400"> · {p.by}</span></span>
-                <span className="tabular-nums font-semibold text-emerald-700">+{vnd(p.amount)}</span>
+                <span className={`tabular-nums font-semibold ${p.amount < 0 ? 'text-rose-600' : 'text-emerald-700'}`}>{p.amount < 0 ? '−' : '+'}{vnd(Math.abs(p.amount))}</span>
               </li>
             ))}
           </ul>
@@ -229,8 +230,20 @@ export function OrderDrawer({ order: o, onClose, onChanged, notify, can }: {
 
       <PaymentModal open={payOpen} onClose={() => setPayOpen(false)} order={o} notify={notify} onDone={onChanged} />
       <Modal open={!!reasonFor} onClose={() => setReasonFor(null)} title={reasonFor === 'Trả hàng' ? 'Ghi nhận trả hàng' : 'Huỷ đơn hàng'}
-        footer={<><Button variant="secondary" onClick={() => setReasonFor(null)}>Đóng</Button><Button variant="danger" disabled={busy || !reason.trim()} onClick={async () => { await setStatus(reasonFor!, reason); setReasonFor(null); setReason(''); }}>Xác nhận</Button></>}>
+        footer={<><Button variant="secondary" onClick={() => setReasonFor(null)}>Đóng</Button><Button variant="danger" disabled={busy || !reason.trim()} onClick={async () => { await setStatus(reasonFor!, reason, o.paidAmount > 0 ? refundMethod : undefined); setReasonFor(null); setReason(''); }}>Xác nhận</Button></>}>
         <Field label="Lý do" required><Input autoFocus value={reason} onChange={e => setReason(e.target.value)} placeholder={reasonFor === 'Trả hàng' ? 'VD: Hàng lỗi, hết hạn, giao sai…' : 'VD: Khách huỷ, hết hàng…'} /></Field>
+        {o.paidAmount > 0 && (
+          <div className="mt-3 space-y-2">
+            <div className="text-sm bg-amber-50 border border-amber-200 rounded-xl p-3 text-amber-900">Khách đã trả <b>{vnd(o.paidAmount)}</b> cho đơn này. Chọn cách xử lý số tiền:</div>
+            <Field label="Xử lý tiền đã thu">
+              <Select value={refundMethod} onChange={e => setRefundMethod(e.target.value)}>
+                <option value="Tiền mặt">Hoàn tiền mặt cho khách</option>
+                <option value="Chuyển khoản">Hoàn chuyển khoản cho khách</option>
+                {o.customerType === 'B2B' && <option value="Bù trừ công nợ">Bù trừ vào các đơn còn nợ của khách (phần thừa hoàn tiền mặt)</option>}
+              </Select>
+            </Field>
+          </div>
+        )}
         <p className="text-xs text-slate-500 mt-2">Tồn kho sẽ được hoàn lại; điểm thưởng của đơn (nếu có) sẽ bị thu hồi.</p>
       </Modal>
     </Drawer>

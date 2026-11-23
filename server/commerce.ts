@@ -6,14 +6,15 @@ import type {
   CustomerRecord, ProductRecord, OrderRecord, OrderItem, PriceTier, LoyaltyTier,
   VisitRecord, SalesTarget, GeoPoint,
 } from './commerce-types';
+import { dayOf, addDaysYmd, daysBetweenYmd } from './dates';
 
 const DAY_MS = 86_400_000;
 
 export const round = (n: number) => Math.round(n);
-export const ymd = (d: Date) => d.toISOString().slice(0, 10);
-export const addDays = (isoDate: string, days: number) => ymd(new Date(new Date(isoDate).getTime() + days * DAY_MS));
-export const daysBetween = (fromIso: string, to: Date) =>
-  Math.floor((to.getTime() - new Date(fromIso.slice(0, 10)).getTime()) / DAY_MS);
+/** Business-calendar day (Vietnam), not the UTC day. */
+export const ymd = (d: Date) => dayOf(d);
+export const addDays = (isoDate: string, days: number) => addDaysYmd(isoDate, days);
+export const daysBetween = (fromIso: string, to: Date) => daysBetweenYmd(fromIso, to);
 
 /** Orders that count as real sales (revenue, debt, history). */
 export function isRevenueOrder(o: OrderRecord): boolean {
@@ -115,7 +116,7 @@ export interface CustomerStats {
 
 export function customerStats(customerId: string, orders: OrderRecord[]): CustomerStats {
   const mine = orders.filter(o => o.customerId === customerId && isRevenueOrder(o));
-  const dates = mine.map(o => o.createdAt.slice(0, 10)).sort();
+  const dates = mine.map(o => dayOf(o.createdAt)).sort();
   return {
     totalOrders: mine.length,
     totalRevenue: mine.reduce((s, o) => s + o.total, 0),
@@ -147,7 +148,7 @@ export function receivables(orders: OrderRecord[], now = new Date()): Receivable
   return orders
     .filter(o => isRevenueOrder(o) && o.total - o.paidAmount > 0.5)
     .map(o => {
-      const dueDate = o.dueDate || o.createdAt.slice(0, 10);
+      const dueDate = o.dueDate || dayOf(o.createdAt);
       const daysOverdue = daysBetween(dueDate, now);
       return {
         orderId: o.id, orderCode: o.code, customerId: o.customerId, customerName: o.customerName,
@@ -289,7 +290,7 @@ export function repurchaseDue(
   const last = new Map<string, { date: string; qty: number }>(); // customerId|productId
   for (const o of orders) {
     if (!isRevenueOrder(o) || !b2c.has(o.customerId)) continue;
-    const date = o.createdAt.slice(0, 10);
+    const date = dayOf(o.createdAt);
     for (const it of o.items) {
       if (!cycle.has(it.productId)) continue;
       const key = `${o.customerId}|${it.productId}`;
@@ -355,7 +356,7 @@ export function repKpis(
   month: string, orders: OrderRecord[], visits: VisitRecord[], customers: CustomerRecord[], targets: SalesTarget[],
 ): RepKpi[] {
   const reps = new Set<string>();
-  const inMonth = (iso?: string) => !!iso && iso.slice(0, 7) === month;
+  const inMonth = (iso?: string) => !!iso && dayOf(iso).slice(0, 7) === month;
   const mOrders = orders.filter(o => isRevenueOrder(o) && inMonth(o.createdAt) && o.salesRep);
   const mVisits = visits.filter(v => inMonth(v.plannedDate));
   mOrders.forEach(o => reps.add(o.salesRep!));
@@ -391,7 +392,7 @@ export function commerceDashboard(
   /** Quantity that can still be sold (excludes expired lots). Defaults to product.stock. */
   sellableOf: (p: ProductRecord) => number | undefined = p => p.stock,
 ) {
-  const inRange = (o: OrderRecord) => { const d = o.createdAt.slice(0, 10); return d >= from && d <= to; };
+  const inRange = (o: OrderRecord) => { const d = dayOf(o.createdAt); return d >= from && d <= to; };
   const rangeOrders = orders.filter(inRange);
   const sold = rangeOrders.filter(isRevenueOrder);
   const revenue = sold.reduce((s, o) => s + o.total, 0);
@@ -400,7 +401,7 @@ export function commerceDashboard(
 
   const daily = new Map<string, { date: string; B2B: number; B2C: number }>();
   for (let d = from; d <= to; d = addDays(d, 1)) daily.set(d, { date: d, B2B: 0, B2C: 0 });
-  sold.forEach(o => { const row = daily.get(o.createdAt.slice(0, 10)); if (row) row[o.customerType] += o.total; });
+  sold.forEach(o => { const row = daily.get(dayOf(o.createdAt)); if (row) row[o.customerType] += o.total; });
 
   const prodAgg = new Map<string, { productId: string; name: string; sku: string; quantity: number; revenue: number }>();
   sold.forEach(o => o.items.forEach(i => {
@@ -427,7 +428,7 @@ export function commerceDashboard(
     orderCount: sold.length,
     avgOrderValue: sold.length ? Math.round(revenue / sold.length) : 0,
     pendingApproval: orders.filter(o => o.status === 'Chờ duyệt').length,
-    newCustomers: customers.filter(c => c.createdAt.slice(0, 10) >= from && c.createdAt.slice(0, 10) <= to).length,
+    newCustomers: customers.filter(c => dayOf(c.createdAt) >= from && dayOf(c.createdAt) <= to).length,
     activeCustomers: new Set(sold.map(o => o.customerId)).size,
     customerCounts: {
       B2B: customers.filter(c => c.type === 'B2B').length,

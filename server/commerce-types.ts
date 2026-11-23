@@ -166,6 +166,8 @@ export interface OrderRecord {
   shippingFee: number;
   total: number;
   paidAmount: number;
+  /** Money given back / moved to other orders when this order was cancelled or returned. */
+  refundedAmount?: number;
   paymentStatus: PaymentStatus;
   payments: OrderPayment[];
   status: OrderStatus;

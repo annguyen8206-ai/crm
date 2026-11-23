@@ -6,6 +6,7 @@ import { computeNotifications } from './routes/notifications';
 import { log } from './logger';
 import { isRevenueOrder, receivables } from './commerce';
 import { APP_NAME } from './brand';
+import { dayOf } from './dates';
 
 /**
  * End-of-day digest emailed to management.
@@ -16,14 +17,8 @@ import { APP_NAME } from './brand';
  */
 
 const money = (n: number) => `${Math.round(n).toLocaleString('vi-VN')} đ`;
-/** Local calendar day of an ISO timestamp or "YYYY-MM-DD[ HH:mm]" string. */
-const localDay = (s?: string) => {
-  if (!s) return '';
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const t = new Date(s.includes('T') ? s : s.replace(' ', 'T'));
-  if (Number.isNaN(t.getTime())) return '';
-  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
-};
+/** Business-calendar day of an ISO timestamp or "YYYY-MM-DD[ HH:mm]" string. */
+const localDay = (s?: string) => (s ? dayOf(s) : '');
 
 type ReportStore = Pick<typeof dbStore, 'orders' | 'customers' | 'products' | 'visits' | 'tickets'>;
 
@@ -123,7 +118,7 @@ export function startDailyReportScheduler(): void {
   console.log(`[daily-report] scheduler ON — sends at ${hour}:00 to ${process.env.DAILY_REPORT_TO || '(no recipients)'}`);
   setInterval(() => {
     const now = new Date();
-    const d = now.toISOString().slice(0, 10);
+    const d = dayOf(now);
     if (now.getHours() === hour && d !== lastSentDate) {
       lastSentDate = d;
       void sendDailyReport();

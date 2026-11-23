@@ -1,3 +1,5 @@
+// First: pins the business time zone (Asia/Ho_Chi_Minh) before anything reads the clock.
+import "./server/dates";
 import express from "express";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";

@@ -12,6 +12,7 @@
  * Pure-ish functions that mutate the store passed in — routes own persistence.
  */
 import type { OrderRecord, ProductRecord } from './commerce-types';
+import { dayOf, codeDay } from './dates';
 
 export type MoveType =
   | 'Nhập mua' | 'Nhập trả hàng' | 'Nhập khác' | 'Tồn đầu kỳ'
@@ -74,8 +75,7 @@ export interface InventoryStore {
 export const EXPIRY_WARNING_DAYS = Number(process.env.EXPIRY_WARNING_DAYS || 90);
 const DAY = 86_400_000;
 
-export const localDay = (d = new Date()) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+export const localDay = (d = new Date()) => dayOf(d);
 export const daysUntil = (ymd: string, today: string) =>
   Math.round((Date.parse(`${ymd}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / DAY);
 
@@ -267,7 +267,7 @@ export function lotView(store: InventoryStore, lot: LotRecord, today = localDay(
 
 /** Next voucher code for today: PN-261118-01 … */
 export function nextVoucherCode(prefix: 'PN' | 'PX' | 'KK', existing: string[], now = new Date()): string {
-  const day = `${prefix}-${String(now.getFullYear()).slice(2)}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-`;
+  const day = `${prefix}-${codeDay(now)}-`;
   const max = existing.filter(c => c.startsWith(day)).map(c => Number(c.slice(day.length)) || 0).reduce((a, b) => Math.max(a, b), 0);
   return `${day}${String(max + 1).padStart(2, '0')}`;
 }
