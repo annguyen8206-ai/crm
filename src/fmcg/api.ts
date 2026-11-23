@@ -10,10 +10,28 @@ import type { OrderItem } from '../../server/commerce-types';
 export type { Customer, Product, Order, Visit, SalesTarget, RfmRow, ReceivableRow, RepKpi, RepurchaseDue, Promotion };
 import type { LotRecord, StockMove, InventoryVoucher, ExpiryStatus } from '../../server/inventory';
 export type { StockMove, InventoryVoucher, ExpiryStatus };
+import type { WarehouseRecord } from '../../server/inventory';
+import type { MarginRow } from '../../server/order-ops';
+export type { MarginRow };
+export type Warehouse = WarehouseRecord & { units: number; value: number };
+export interface PurchaseOrder {
+  id: string; code: string; supplier: string; warehouseId: string; status: 'Đã đặt' | 'Nhận một phần' | 'Đã nhận' | 'Đã huỷ';
+  expectedDate?: string; note?: string; receipts: string[]; total: number; createdBy?: string; createdAt: string;
+  lines: Array<{ productId: string; sku: string; name: string; unit: string; qty: number; cost?: number; receivedQty: number }>;
+}
+export interface ReorderRow { productId: string; sku: string; name: string; unit: string; sellable: number; minStock: number; onOrder: number; suggestQty: number; cost?: number }
+export interface LedgerRow { id: string; customerId: string; delta: number; balanceAfter?: number; reason: string; ref?: string; by: string; at: string }
+export interface RefundResult { amount: number; refunded: number; credited: number; offset: Array<{ orderCode: string; amount: number }> }
+export interface PrintData {
+  order: Order; seller: { name: string; taxCode: string; address: string; phone: string; bankAccount: string };
+  buyer?: { name: string; companyName?: string; taxCode?: string; address?: string; phone: string; contactPerson?: string; code: string };
+  warehouse?: WarehouseRecord; vatRates: Record<string, number>; customerDebt?: number;
+}
 export type LotView = LotRecord & { name: string; unit: string; daysLeft: number | null; status: ExpiryStatus };
 export interface StockRow {
   productId: string; sku: string; name: string; unit: string; status: string; trackExpiry: boolean;
   total: number; sellable: number; nearExpiry: number; expired: number; lotCount: number; nextExpiry?: string; value: number;
+  minStock?: number; reorderQty?: number;
 }
 export interface PromotionOffer { code: string; name: string; discount: number; summary: string; giftItems: OrderItem[] }
 
@@ -25,6 +43,12 @@ const qs = (params?: Record<string, unknown>) => {
 };
 const post = (body: unknown) => ({ method: 'POST', body: JSON.stringify(body ?? {}) });
 const put = (body: unknown) => ({ method: 'PUT', body: JSON.stringify(body ?? {}) });
+
+export interface OrderInput {
+  items: Array<{ productId: string; quantity: number; discountPercent?: number; unitPrice?: number }>;
+  discountAmount?: number; shippingFee?: number; channel?: string; salesRep?: string; notes?: string;
+  deliveryAddress?: string; expectedDeliveryDate?: string; promotionCode?: string; redeemPoints?: number; warehouseId?: string;
+}
 
 export interface CustomerDetail {
   customer: Customer; orders: Order[]; visits: Visit[]; rfm?: RfmRow;
@@ -39,7 +63,7 @@ export interface Dashboard {
   topProducts: Array<{ productId: string; name: string; sku: string; quantity: number; revenue: number }>;
   topCustomers: Array<{ customerId: string; name: string; type: string; revenue: number; orders: number }>;
   statusCounts: Record<string, number>; receivableTotal: number; overdueTotal: number; aging: Record<string, number>;
-  lowStock: Array<{ id: string; sku: string; name: string; stock: number }>;
+  lowStock: Array<{ id: string; sku: string; name: string; stock: number; minStock: number }>;
   scope: 'company' | 'mine';
 }
 
@@ -53,6 +77,9 @@ export const crm = {
     remove: (id: string) => request<{ success: boolean }>(`/customers/${id}`, { method: 'DELETE' }),
     rfm: () => request<{ rows: RfmRow[]; segments: Record<string, { B2B: number; B2C: number }> }>('/customers/rfm'),
     redeem: (id: string, points: number, reason?: string) => request<{ customer: Customer }>(`/customers/${id}/points/redeem`, post({ points, reason })),
+    credit: (id: string, data: { amount: number; method?: string; reason?: string; reference?: string; applyToDebt?: boolean }) =>
+      request<{ customer: Customer; applied?: { allocations: Array<{ orderCode: string; amount: number }>; unallocated: number } }>(`/customers/${id}/credit`, post(data)),
+    ledgers: (id: string) => request<{ points: LedgerRow[]; credit: LedgerRow[]; creditBalance?: number }>(`/customers/${id}/ledgers`),
   },
   products: {
     list: (p?: { search?: string; category?: string; status?: string }) => request<{ products: Product[]; total: number }>(`/products${qs({ limit: 5000, ...p })}`),
@@ -62,15 +89,17 @@ export const crm = {
   },
   orders: {
     list: (p?: Record<string, string | number | undefined>) => request<{ orders: Order[]; total: number }>(`/orders${qs({ limit: 2000, ...p })}`),
-    create: (data: {
-      customerId: string; items: Array<{ productId: string; quantity: number; discountPercent?: number; unitPrice?: number }>;
-      discountAmount?: number; shippingFee?: number; channel?: string; salesRep?: string; notes?: string;
-      deliveryAddress?: string; expectedDeliveryDate?: string; visitId?: string; promotionCode?: string;
-      payment?: { amount: number; method: string; reference?: string };
-    }) => request<{ order: Order; needsApproval: boolean }>('/orders', post(data)),
+    create: (data: OrderInput & { customerId: string; visitId?: string; payment?: { amount: number; method: string; reference?: string } }) =>
+      request<{ order: Order; needsApproval: boolean }>('/orders', post(data)),
+    update: (id: string, data: OrderInput) => request<{ order: Order; needsApproval: boolean }>(`/orders/${id}`, put(data)),
     approve: (id: string) => request<{ order: Order }>(`/orders/${id}/approve`, post({})),
     setStatus: (id: string, status: Order['status'], reason?: string, refundMethod?: string) =>
-      request<{ order: Order; refund?: { amount: number; refunded: number; offset: Array<{ orderCode: string; amount: number }> } }>(`/orders/${id}/status`, post({ status, reason, refundMethod })),
+      request<{ order: Order; refund?: RefundResult }>(`/orders/${id}/status`, post({ status, reason, refundMethod })),
+    returnItems: (id: string, data: { lines: Array<{ productId: string; quantity: number; isGift?: boolean }>; reason: string; refundMethod?: string }) =>
+      request<{ order: Order; returned: number; refund?: RefundResult; code: string }>(`/orders/${id}/returns`, post(data)),
+    printData: (id: string) => request<PrintData>(`/orders/${id}/print`),
+    einvoice: (id: string, data: { buyerName?: string; taxCode?: string; address?: string; email?: string }) =>
+      request<{ order: Order }>(`/orders/${id}/einvoice`, post(data)),
     pay: (id: string, amount: number, method: string, reference?: string) => request<{ order: Order }>(`/orders/${id}/payments`, post({ amount, method, reference })),
   },
   receivables: () => request<{
@@ -89,6 +118,8 @@ export const crm = {
     update: (id: string, data: Partial<Visit>) => request<{ visit: Visit }>(`/visits/${id}`, put(data)),
   },
   dashboard: (from?: string, to?: string) => request<Dashboard>(`/commerce/dashboard${qs({ from, to })}`),
+  margin: (p: { from?: string; to?: string; groupBy?: 'product' | 'customer' | 'rep' | 'month' }) =>
+    request<{ rows: MarginRow[]; totals: { revenue: number; revenueExVat: number; cogs: number; grossProfit: number; marginPct: number | null; missingCost: number } }>(`/commerce/margin${qs(p)}`),
   kpi: (month?: string) => request<{ month: string; rows: RepKpi[] }>(`/commerce/kpi${qs({ month })}`),
   repurchaseDue: (aheadDays = 7) => request<{ rows: RepurchaseDue[]; total: number }>(`/commerce/repurchase-due${qs({ aheadDays })}`),
   inactiveAccounts: () => request<{ rows: Array<Customer & { daysSinceLastOrder: number | null; limitDays: number }>; total: number }>('/commerce/inactive-accounts'),
@@ -107,12 +138,23 @@ export const crm = {
     update: (id: string, data: any) => request<{ ticket: any }>(`/tickets/${id}`, put(data)),
   },
   inventory: {
-    summary: () => request<{ rows: StockRow[]; totals: { units: number; value: number; nearExpiryLots: number; expiredLots: number; expiredUnits: number } }>('/inventory/summary'),
-    lots: (p?: { productId?: string; status?: string; includeEmpty?: boolean }) => request<{ lots: LotView[]; total: number }>(`/inventory/lots${qs(p)}`),
+    summary: (warehouseId?: string) => request<{ rows: StockRow[]; totals: { units: number; value: number; nearExpiryLots: number; expiredLots: number; expiredUnits: number } }>(`/inventory/summary${qs({ warehouseId })}`),
+    lots: (p?: { productId?: string; status?: string; includeEmpty?: boolean; warehouseId?: string }) => request<{ lots: LotView[]; total: number }>(`/inventory/lots${qs(p)}`),
+    warehouses: () => request<{ warehouses: Warehouse[] }>('/inventory/warehouses'),
+    saveWarehouse: (data: Partial<WarehouseRecord>) => request<{ warehouse: WarehouseRecord }>('/inventory/warehouses', post(data)),
+    transfer: (data: { toWarehouseId: string; note?: string; lines: Array<{ lotId: string; qty: number }> }) =>
+      request<{ voucher: InventoryVoucher }>('/inventory/transfers', post(data)),
+    reorder: () => request<{ rows: ReorderRow[] }>('/inventory/reorder'),
+    purchaseOrders: (status?: string) => request<{ purchaseOrders: PurchaseOrder[]; total: number }>(`/purchase-orders${qs({ status, limit: 300 })}`),
+    createPo: (data: { supplier: string; warehouseId?: string; expectedDate?: string; note?: string; lines: Array<{ productId: string; qty: number; cost?: number }> }) =>
+      request<{ purchaseOrder: PurchaseOrder }>('/purchase-orders', post(data)),
+    receivePo: (id: string, data: { note?: string; lines: Array<{ productId: string; qty: number; lotNo: string; mfgDate?: string; expiryDate?: string; cost?: number }> }) =>
+      request<{ purchaseOrder: PurchaseOrder; voucher: InventoryVoucher }>(`/purchase-orders/${id}/receive`, post(data)),
+    cancelPo: (id: string, reason?: string) => request<{ purchaseOrder: PurchaseOrder }>(`/purchase-orders/${id}/cancel`, post({ reason })),
     trace: (lotId: string) => request<{ lot: LotView; moves: StockMove[]; orders: Array<{ id: string; code: string; customerName: string; customerPhone: string; status: string; createdAt: string; qty: number }> }>(`/inventory/lots/${lotId}/trace`),
-    moves: (p?: { productId?: string; lotId?: string; type?: string; from?: string; to?: string; limit?: number }) => request<{ moves: StockMove[]; total: number }>(`/inventory/moves${qs({ limit: 500, ...p })}`),
+    moves: (p?: { productId?: string; lotId?: string; type?: string; from?: string; to?: string; limit?: number; warehouseId?: string }) => request<{ moves: StockMove[]; total: number }>(`/inventory/moves${qs({ limit: 500, ...p })}`),
     vouchers: () => request<{ vouchers: InventoryVoucher[]; total: number }>('/inventory/vouchers?limit=300'),
-    receipt: (data: { reason: string; partner?: string; note?: string; lines: Array<{ productId: string; lotNo: string; mfgDate?: string; expiryDate?: string; qty: number; cost?: number }> }) =>
+    receipt: (data: { reason: string; partner?: string; note?: string; warehouseId?: string; lines: Array<{ productId: string; lotNo: string; mfgDate?: string; expiryDate?: string; qty: number; cost?: number }> }) =>
       request<{ voucher: InventoryVoucher }>('/inventory/receipts', post(data)),
     issue: (data: { reason: string; partner?: string; note?: string; lines: Array<{ lotId: string; qty: number }> }) =>
       request<{ voucher: InventoryVoucher }>('/inventory/issues', post(data)),

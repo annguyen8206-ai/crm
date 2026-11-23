@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Search, Check, Truck, PackageCheck, XCircle, Undo2, Wallet, AlertTriangle } from 'lucide-react';
+import { Plus, Search, Check, Truck, PackageCheck, XCircle, Undo2, Wallet, AlertTriangle, Pencil, Printer, FileText } from 'lucide-react';
 import { crm, type Order } from './api';
 import {
   PageHeader, Card, Tabs, Input, Select, Button, Badge, TypeBadge, Loading, ErrorBox, Empty, Drawer, Modal, Field, Stat,
   MoneyInput, Table, MobileList, Th, Td, useLoad, useAction, vnd, shortVnd, fmtDate, fmtDateTime, ORDER_STATUS_TONE, PAYMENT_TONE,
-  PAYMENT_METHODS, PRICE_TIER_LABELS, type ViewProps,
+  PAYMENT_METHODS, PRICE_TIER_LABELS, REFUND_METHOD_LABELS, type ViewProps,
 } from './ui';
+import { printOrder, type PrintKind } from './printOrder';
 import { OrderFormModal } from './OrderForm';
 import { ExportButton } from './ExportButton';
 
@@ -124,8 +125,13 @@ export function OrderDrawer({ order: o, onClose, onChanged, notify, can }: {
   const [reasonFor, setReasonFor] = useState<'Đã huỷ' | 'Trả hàng' | null>(null);
   const [reason, setReason] = useState('');
   const [refundMethod, setRefundMethod] = useState('Tiền mặt');
+  const [editOpen, setEditOpen] = useState(false);
+  const [returnOpen, setReturnOpen] = useState(false);
+  const [invoiceOpen, setInvoiceOpen] = useState(false);
   const balance = o.total - o.paidAmount;
   const live = o.status !== 'Đã huỷ' && o.status !== 'Trả hàng';
+  const confirmed = o.status === 'Đã xác nhận' || o.status === 'Đang giao' || o.status === 'Đã giao';
+  const print = (kind: PrintKind) => { printOrder(o.id, kind).catch(e => notify(e.message)); };
 
   const setStatus = async (status: Order['status'], why?: string, refund?: string) => {
     const r = await run(() => crm.orders.setStatus(o.id, status, why, refund), `Đơn ${o.code}: ${status}`);
@@ -140,6 +146,7 @@ export function OrderDrawer({ order: o, onClose, onChanged, notify, can }: {
           <ul className="list-disc pl-5">{(o.approvalReasons || []).map(r => <li key={r}>{r}</li>)}</ul>
           <div className="flex gap-2 pt-1">
             {can('canApproveOrders') && <Button disabled={busy} onClick={async () => { const r = await run(() => crm.orders.approve(o.id), `Đã duyệt đơn ${o.code}`); if (r) onChanged(r.order); }}><Check className="w-4 h-4" /> Duyệt đơn</Button>}
+            {can('canManageOrders') && <Button variant="secondary" disabled={busy} onClick={() => setEditOpen(true)}><Pencil className="w-4 h-4" /> Sửa đơn</Button>}
             {can('canManageOrders') && <Button variant="danger" disabled={busy} onClick={() => setReasonFor('Đã huỷ')}><XCircle className="w-4 h-4" /> Huỷ</Button>}
           </div>
           {!can('canApproveOrders') && <div className="text-xs">Cần Quản lý kinh doanh hoặc Kế toán duyệt.</div>}
@@ -151,8 +158,23 @@ export function OrderDrawer({ order: o, onClose, onChanged, notify, can }: {
         {(o.status === 'Đã xác nhận' || o.status === 'Đang giao') && can('canManageOrders') && <Button disabled={busy} onClick={() => setStatus('Đã giao')}><PackageCheck className="w-4 h-4" /> Đã giao</Button>}
         {live && balance > 0 && o.status !== 'Chờ duyệt' && can('canManageOrders') && <Button variant="secondary" onClick={() => setPayOpen(true)}><Wallet className="w-4 h-4" /> Ghi nhận thanh toán</Button>}
         {o.status === 'Đã xác nhận' && can('canApproveOrders') && <Button variant="danger" onClick={() => setReasonFor('Đã huỷ')}><XCircle className="w-4 h-4" /> Huỷ đơn</Button>}
-        {(o.status === 'Đang giao' || o.status === 'Đã giao') && can('canApproveOrders') && <Button variant="danger" onClick={() => setReasonFor('Trả hàng')}><Undo2 className="w-4 h-4" /> Trả hàng</Button>}
+        {(o.status === 'Đang giao' || o.status === 'Đã giao') && can('canApproveOrders') && <Button variant="secondary" onClick={() => setReturnOpen(true)}><Undo2 className="w-4 h-4" /> Trả một phần</Button>}
+        {(o.status === 'Đang giao' || o.status === 'Đã giao') && can('canApproveOrders') && <Button variant="danger" onClick={() => setReasonFor('Trả hàng')}><Undo2 className="w-4 h-4" /> Trả cả đơn</Button>}
       </div>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="ghost" onClick={() => print('delivery')}><Printer className="w-4 h-4" /> In phiếu giao hàng</Button>
+        <Button variant="ghost" onClick={() => print('invoice')}><Printer className="w-4 h-4" /> In hoá đơn bán hàng</Button>
+        {confirmed && can('canApproveOrders') && (!o.einvoice || o.einvoice.mode === 'mock') && (
+          <Button variant="ghost" onClick={() => setInvoiceOpen(true)}><FileText className="w-4 h-4" /> {o.einvoice ? 'Xuất lại HĐĐT' : 'Xuất hoá đơn điện tử'}</Button>
+        )}
+      </div>
+      {o.einvoice && (
+        <div className={`text-sm rounded-xl p-3 border ${o.einvoice.mode === 'live' ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
+          <b>Hoá đơn điện tử{o.einvoice.mode === 'mock' ? ' (mô phỏng — chưa gửi cơ quan thuế)' : ''}:</b> ký hiệu {o.einvoice.series || '—'} số {o.einvoice.number}
+          {o.einvoice.lookupCode ? ` · mã tra cứu ${o.einvoice.lookupCode}` : ''} · {fmtDateTime(o.einvoice.issuedAt)}
+          {o.einvoice.lookupUrl && <> · <a href={o.einvoice.lookupUrl} target="_blank" rel="noreferrer" className="underline">Tra cứu</a></>}
+        </div>
+      )}
 
       <div className="grid grid-cols-3 gap-2">
         <Stat label="Tổng tiền" value={shortVnd(o.total)} />
@@ -166,6 +188,9 @@ export function OrderDrawer({ order: o, onClose, onChanged, notify, can }: {
         <div className="text-slate-600">Kênh: {o.channel} · NV: {o.salesRep || '—'} · {PRICE_TIER_LABELS[o.priceTier]}</div>
         <div className="text-slate-400 text-xs">Tạo {fmtDateTime(o.createdAt)} bởi {o.createdBy}{o.approvedBy ? ` · Duyệt bởi ${o.approvedBy}` : ''}{o.deliveredAt ? ` · Giao ${fmtDateTime(o.deliveredAt)}` : ''}</div>
         {o.cancelledReason && <div className="text-rose-600">Lý do: {o.cancelledReason}</div>}
+        {o.editedBy && <div className="text-slate-400 text-xs">Sửa lần cuối {o.editedAt ? fmtDateTime(o.editedAt) : ''} bởi {o.editedBy}</div>}
+        {!!o.refundedAmount && <div className="text-rose-600">Đã hoàn / chuyển cho khách {vnd(o.refundedAmount)}</div>}
+        {o.pointsRedeemed ? <div className="text-amber-700">Khách dùng {o.pointsRedeemed} điểm (-{vnd(o.pointsDiscount || 0)})</div> : null}
         {o.pointsEarned ? <div className="text-emerald-700">Đã cộng {o.pointsEarned} điểm thưởng</div> : null}
         {!!o.lotAllocations?.length && (
           <div className="pt-1">
@@ -215,6 +240,19 @@ export function OrderDrawer({ order: o, onClose, onChanged, notify, can }: {
         </div>
       </Card>
 
+      {!!o.returns?.length && (
+        <Card title="Trả hàng một phần">
+          <ul className="divide-y divide-slate-100 px-4 pb-2">
+            {o.returns.map(r => (
+              <li key={r.id} className="py-2 text-sm">
+                <div className="flex justify-between gap-2"><span className="font-semibold">{r.code} · {fmtDateTime(r.at)}<span className="text-slate-400 font-normal"> · {r.by}</span></span><span className="tabular-nums font-semibold text-rose-600">−{vnd(r.amount)}</span></div>
+                <div className="text-xs text-slate-500">{r.lines.map(l => `${l.sku} × ${l.quantity}`).join(', ')} · {r.reason}{r.refundMethod ? ` · ${REFUND_METHOD_LABELS[r.refundMethod] || r.refundMethod}` : ''}</div>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+
       {o.payments.length > 0 && (
         <Card title="Lịch sử thanh toán">
           <ul className="divide-y divide-slate-100 px-4 pb-2">
@@ -237,15 +275,16 @@ export function OrderDrawer({ order: o, onClose, onChanged, notify, can }: {
             <div className="text-sm bg-amber-50 border border-amber-200 rounded-xl p-3 text-amber-900">Khách đã trả <b>{vnd(o.paidAmount)}</b> cho đơn này. Chọn cách xử lý số tiền:</div>
             <Field label="Xử lý tiền đã thu">
               <Select value={refundMethod} onChange={e => setRefundMethod(e.target.value)}>
-                <option value="Tiền mặt">Hoàn tiền mặt cho khách</option>
-                <option value="Chuyển khoản">Hoàn chuyển khoản cho khách</option>
-                {o.customerType === 'B2B' && <option value="Bù trừ công nợ">Bù trừ vào các đơn còn nợ của khách (phần thừa hoàn tiền mặt)</option>}
+                {Object.entries(REFUND_METHOD_LABELS).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
               </Select>
             </Field>
           </div>
         )}
-        <p className="text-xs text-slate-500 mt-2">Tồn kho sẽ được hoàn lại; điểm thưởng của đơn (nếu có) sẽ bị thu hồi.</p>
+        <p className="text-xs text-slate-500 mt-2">Tồn kho sẽ được hoàn lại; điểm thưởng của đơn (nếu có) sẽ bị thu hồi, điểm khách đã dùng được trả lại.</p>
       </Modal>
+      {editOpen && <OrderFormModal open onClose={() => setEditOpen(false)} editOrder={o} notify={notify} userName={o.createdBy || ''} onCreated={onChanged} />}
+      {returnOpen && <ReturnModal order={o} notify={notify} onClose={() => setReturnOpen(false)} onDone={r => { setReturnOpen(false); onChanged(r); }} />}
+      {invoiceOpen && <EInvoiceModal order={o} notify={notify} onClose={() => setInvoiceOpen(false)} onDone={r => { setInvoiceOpen(false); onChanged(r); }} />}
     </Drawer>
   );
 }
@@ -334,5 +373,84 @@ function Receivables({ refreshKey }: { refreshKey: number }) {
         )}
       </Card>
     </div>
+  );
+}
+
+/** Partial return: pick quantities per line, reason, and where any excess payment goes. */
+function ReturnModal({ order: o, notify, onClose, onDone }: { order: Order; notify: (m: string) => void; onClose: () => void; onDone: (o: Order) => void }) {
+  const { busy, run } = useAction(notify);
+  const lines = o.items.filter(i => i.quantity > 0);
+  const [qty, setQty] = useState<Record<string, number>>({});
+  const [reason, setReason] = useState('');
+  const [refundMethod, setRefundMethod] = useState('Tiền mặt');
+  const keyOf = (i: Order['items'][number]) => `${i.productId}|${i.isGift ? 'g' : 'p'}`;
+  const ratio = o.subtotal > 0 ? (o.subtotal - o.discountAmount) / o.subtotal : 0;
+  const value = lines.reduce((s, i) => s + (i.quantity ? (i.lineTotal / i.quantity) * (qty[keyOf(i)] || 0) * ratio : 0), 0);
+  const all = lines.every(i => (qty[keyOf(i)] || 0) >= i.quantity);
+  const newTotal = all ? 0 : o.total - Math.round(value);
+  const excess = Math.max(0, o.paidAmount - newTotal);
+  const save = async () => {
+    const picked = lines.filter(i => (qty[keyOf(i)] || 0) > 0).map(i => ({ productId: i.productId, quantity: qty[keyOf(i)], isGift: i.isGift }));
+    if (!picked.length) return notify('Nhập số lượng trả cho ít nhất 1 sản phẩm');
+    const r = await run(() => crm.orders.returnItems(o.id, { lines: picked, reason, refundMethod }), undefined);
+    if (r) { notify(`Đã ghi nhận trả hàng ${r.code}: ${vnd(r.returned)}`); onDone(r.order); }
+  };
+  return (
+    <Modal open onClose={onClose} wide title={`Trả hàng một phần · ${o.code}`}
+      footer={<><Button variant="secondary" onClick={onClose}>Đóng</Button><Button variant="danger" disabled={busy || !reason.trim() || value <= 0 && !lines.some(i => i.isGift && qty[keyOf(i)])} onClick={save}>Ghi nhận trả hàng</Button></>}>
+      <div className="space-y-3 text-sm">
+        <ul className="divide-y divide-slate-100 border border-slate-200 rounded-xl">
+          {lines.map(i => (
+            <li key={keyOf(i)} className="p-3 grid grid-cols-[1fr_110px] gap-3 items-center">
+              <div><div className="font-semibold">{i.isGift ? '🎁 ' : ''}{i.name}</div><div className="text-xs text-slate-500">{i.sku} · đã mua {i.quantity} {i.unit}{i.returnedQty ? ` · đã trả ${i.returnedQty}` : ''} · {vnd(i.quantity ? i.lineTotal / i.quantity : 0)}/{i.unit}</div></div>
+              <label className="text-[11px] font-semibold text-slate-500">SL trả
+                <Input type="number" inputMode="numeric" min={0} max={i.quantity} value={qty[keyOf(i)] || ''} onChange={e => setQty(s => ({ ...s, [keyOf(i)]: Math.max(0, Math.min(i.quantity, Math.round(Number(e.target.value) || 0))) }))} className="mt-1 text-center" />
+              </label>
+            </li>
+          ))}
+        </ul>
+        <Field label="Lý do" required><Input value={reason} onChange={e => setReason(e.target.value)} placeholder="VD: Vỡ chai, hết hạn, giao nhầm…" /></Field>
+        <div className="bg-slate-50 rounded-xl p-3 grid grid-cols-2 gap-y-1 max-w-sm ml-auto">
+          <span className="text-slate-500">Giá trị trả (sau CK)</span><span className="text-right tabular-nums">{vnd(all ? o.total : value)}</span>
+          <span className="text-slate-500">Tổng đơn sau trả</span><span className="text-right tabular-nums font-semibold">{vnd(newTotal)}</span>
+          {excess > 0 && <><span className="text-rose-600">Tiền phải trả lại khách</span><span className="text-right tabular-nums text-rose-600 font-semibold">{vnd(excess)}</span></>}
+        </div>
+        {excess > 0 && (
+          <Field label="Xử lý tiền thừa">
+            <Select value={refundMethod} onChange={e => setRefundMethod(e.target.value)}>
+              {Object.entries(REFUND_METHOD_LABELS).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+            </Select>
+          </Field>
+        )}
+        <p className="text-xs text-slate-500">Hàng trả được nhập lại vào đúng lô đã xuất. Phí giao hàng không hoàn (trừ khi trả cả đơn). Điểm thưởng được tính lại theo tổng mới.</p>
+      </div>
+    </Modal>
+  );
+}
+
+/** Issue the e-invoice; buyer details can be corrected first (company name / tax code). */
+function EInvoiceModal({ order: o, notify, onClose, onDone }: { order: Order; notify: (m: string) => void; onClose: () => void; onDone: (o: Order) => void }) {
+  const { busy, run } = useAction(notify);
+  const [buyerName, setBuyerName] = useState('');
+  const [taxCode, setTaxCode] = useState('');
+  const [address, setAddress] = useState('');
+  const [email, setEmail] = useState('');
+  const save = async () => {
+    const r = await run(() => crm.orders.einvoice(o.id, { buyerName: buyerName || undefined, taxCode: taxCode || undefined, address: address || undefined, email: email || undefined }));
+    if (r) { notify(r.order.einvoice?.mode === 'live' ? `Đã phát hành hoá đơn số ${r.order.einvoice.number}` : 'Đã tạo hoá đơn mô phỏng (chưa cấu hình nhà cung cấp HĐĐT)'); onDone(r.order); }
+  };
+  return (
+    <Modal open onClose={onClose} title={`Xuất hoá đơn điện tử · ${o.code}`}
+      footer={<><Button variant="secondary" onClick={onClose}>Đóng</Button><Button disabled={busy} onClick={save}><FileText className="w-4 h-4" /> Phát hành</Button></>}>
+      <div className="space-y-3">
+        <p className="text-xs text-slate-500">Để trống để dùng thông tin trong hồ sơ khách hàng. Tổng hoá đơn: <b>{vnd(o.total)}</b>. Hoá đơn đã phát hành thật không sửa được tại đây — cần lập hoá đơn điều chỉnh trên hệ thống HĐĐT.</p>
+        <Field label="Tên đơn vị mua hàng"><Input value={buyerName} onChange={e => setBuyerName(e.target.value)} placeholder={o.customerName} /></Field>
+        <div className="grid sm:grid-cols-2 gap-3">
+          <Field label="Mã số thuế"><Input value={taxCode} onChange={e => setTaxCode(e.target.value)} inputMode="numeric" /></Field>
+          <Field label="Email nhận hoá đơn"><Input type="email" value={email} onChange={e => setEmail(e.target.value)} /></Field>
+        </div>
+        <Field label="Địa chỉ"><Input value={address} onChange={e => setAddress(e.target.value)} placeholder={o.deliveryAddress} /></Field>
+      </div>
+    </Modal>
   );
 }

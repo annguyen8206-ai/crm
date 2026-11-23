@@ -17,7 +17,20 @@ import { dayOf, codeDay } from './dates';
 export type MoveType =
   | 'Nhập mua' | 'Nhập trả hàng' | 'Nhập khác' | 'Tồn đầu kỳ'
   | 'Xuất bán' | 'Xuất huỷ' | 'Xuất mẫu / tặng' | 'Xuất khác'
-  | 'Hoàn kho huỷ đơn' | 'Điều chỉnh kiểm kê';
+  | 'Hoàn kho huỷ đơn' | 'Điều chỉnh kiểm kê'
+  | 'Xuất chuyển kho' | 'Nhập chuyển kho';
+
+/**
+ * Warehouses (kho). Lots without a warehouseId belong to the main warehouse, so
+ * data from before multi-warehouse keeps working unchanged.
+ */
+export const MAIN_WAREHOUSE = 'MAIN';
+export interface WarehouseRecord { id: string; code: string; name: string; branchId?: string; address?: string; active?: boolean }
+export const whOf = (l: { warehouseId?: string }) => l.warehouseId || MAIN_WAREHOUSE;
+export function warehouseList(collections: Record<string, unknown[]>): WarehouseRecord[] {
+  const list = ((collections.warehouses || []) as WarehouseRecord[]).filter(w => w && w.id);
+  return list.some(w => w.id === MAIN_WAREHOUSE) ? list : [{ id: MAIN_WAREHOUSE, code: 'KHO-CHINH', name: 'Kho chính', active: true }, ...list];
+}
 
 export const RECEIPT_REASONS: MoveType[] = ['Nhập mua', 'Nhập trả hàng', 'Nhập khác'];
 export const ISSUE_REASONS: MoveType[] = ['Xuất huỷ', 'Xuất mẫu / tặng', 'Xuất khác'];
@@ -32,6 +45,7 @@ export interface LotRecord {
   qty: number;             // on hand
   receivedAt: string;      // ISO
   cost?: number;           // unit cost of this lot
+  warehouseId?: string;    // undefined = MAIN_WAREHOUSE
 }
 
 export interface StockMove {
@@ -45,16 +59,20 @@ export interface StockMove {
   expiryDate?: string;
   qty: number;             // + in, − out
   balanceAfter: number;    // product total after the move
-  ref?: string;            // voucher code (PN-/PX-/KK-) or order code (DH-)
+  ref?: string;            // voucher code (PN-/PX-/KK-/CK-) or order code (DH-)
   by?: string;
   note?: string;
+  warehouseId?: string;
 }
 
 export interface VoucherLine { productId: string; sku: string; name: string; lotId: string; lotNo: string; expiryDate?: string; qty: number; cost?: number; systemQty?: number }
 export interface InventoryVoucher {
   id: string;
-  code: string;            // PN-261118-01 (nhập), PX-… (xuất), KK-… (kiểm kê)
-  kind: 'in' | 'out' | 'count';
+  code: string;            // PN-261118-01 (nhập), PX-… (xuất), KK-… (kiểm kê), CK-… (chuyển kho)
+  kind: 'in' | 'out' | 'count' | 'transfer';
+  warehouseId?: string;    // source (out/transfer) or target (in/count)
+  toWarehouseId?: string;  // transfer target
+  purchaseOrderId?: string;
   reason: MoveType;
   partner?: string;        // supplier / recipient
   note?: string;
@@ -63,7 +81,7 @@ export interface InventoryVoucher {
   createdAt: string;
 }
 
-export interface OrderLotAllocation { productId: string; lotId: string; lotNo: string; expiryDate?: string; qty: number }
+export interface OrderLotAllocation { productId: string; lotId: string; lotNo: string; expiryDate?: string; qty: number; unitCost?: number }
 
 export interface InventoryStore {
   products: ProductRecord[];
@@ -97,9 +115,10 @@ const uid = (p: string) => `${p}-${Date.now().toString(36)}${(seq++ % 1296).toSt
 export function productTotal(store: InventoryStore, productId: string): number {
   return store.lots.filter(l => l.productId === productId).reduce((s, l) => s + l.qty, 0);
 }
-/** Quantity that may be sold today (not expired). */
-export function sellableQty(store: InventoryStore, productId: string, today = localDay()): number {
-  return store.lots.filter(l => l.productId === productId && l.qty > 0 && !(l.expiryDate && l.expiryDate < today)).reduce((s, l) => s + l.qty, 0);
+/** Quantity that may be sold today (not expired), optionally in one warehouse. */
+export function sellableQty(store: InventoryStore, productId: string, today = localDay(), warehouseId?: string): number {
+  return store.lots.filter(l => l.productId === productId && l.qty > 0 && !(l.expiryDate && l.expiryDate < today) && (!warehouseId || whOf(l) === warehouseId))
+    .reduce((s, l) => s + l.qty, 0);
 }
 function syncProductStock(store: InventoryStore, productId: string): number {
   const total = productTotal(store, productId);
@@ -113,6 +132,7 @@ function move(store: InventoryStore, lot: LotRecord, type: MoveType, qty: number
     id: uid('mv'), at: m.at || new Date().toISOString(), type, productId: lot.productId, sku: lot.sku,
     lotId: lot.id, lotNo: lot.lotNo, expiryDate: lot.expiryDate, qty,
     balanceAfter: syncProductStock(store, lot.productId), ref: m.ref, by: m.by, note: m.note,
+    warehouseId: lot.warehouseId,
   };
   store.stockMoves.push(rec);
   return rec;
@@ -121,18 +141,29 @@ function move(store: InventoryStore, lot: LotRecord, type: MoveType, qty: number
 /** Find-or-create the lot (same product + lot number) and add stock to it. */
 export function receive(store: InventoryStore, input: {
   productId: string; lotNo: string; qty: number; mfgDate?: string; expiryDate?: string; cost?: number;
-  type: MoveType; ref?: string; by?: string; note?: string; at?: string;
+  type: MoveType; ref?: string; by?: string; note?: string; at?: string; warehouseId?: string;
 }): LotRecord {
   const p = store.products.find(x => x.id === input.productId);
   if (!p) throw new Error(`Không tìm thấy sản phẩm ${input.productId}`);
   const lotNo = input.lotNo.trim().toUpperCase();
-  let lot = store.lots.find(l => l.productId === p.id && l.lotNo === lotNo);
-  if (lot && input.expiryDate && lot.expiryDate && lot.expiryDate !== input.expiryDate) {
-    throw new Error(`Lô ${lotNo} của ${p.sku} đã có HSD ${lot.expiryDate}, khác ${input.expiryDate}`);
+  const wh = input.warehouseId || MAIN_WAREHOUSE;
+  // The same lot number of a product must carry one expiry date, in every warehouse.
+  const sameNo = store.lots.find(l => l.productId === p.id && l.lotNo === lotNo && l.expiryDate);
+  if (sameNo && input.expiryDate && sameNo.expiryDate !== input.expiryDate) {
+    throw new Error(`Lô ${lotNo} của ${p.sku} đã có HSD ${sameNo.expiryDate}, khác ${input.expiryDate}`);
   }
+  let lot = store.lots.find(l => l.productId === p.id && l.lotNo === lotNo && whOf(l) === wh);
   if (!lot) {
-    lot = { id: uid('lot'), productId: p.id, sku: p.sku, lotNo, mfgDate: input.mfgDate, expiryDate: input.expiryDate, qty: 0, receivedAt: input.at || new Date().toISOString(), cost: input.cost };
+    lot = {
+      id: uid('lot'), productId: p.id, sku: p.sku, lotNo, mfgDate: input.mfgDate, expiryDate: input.expiryDate ?? sameNo?.expiryDate,
+      qty: 0, receivedAt: input.at || new Date().toISOString(), cost: input.cost,
+      ...(wh !== MAIN_WAREHOUSE ? { warehouseId: wh } : {}),
+    };
     store.lots.push(lot);
+  } else if (input.cost != null && input.qty > 0) {
+    // Weighted-average the lot cost when more of the same lot arrives at a new price.
+    const before = Math.max(0, lot.qty);
+    lot.cost = lot.cost == null ? input.cost : Math.round((lot.cost * before + input.cost * input.qty) / (before + input.qty));
   }
   lot.qty += input.qty;
   move(store, lot, input.type, input.qty, input);
@@ -152,21 +183,25 @@ export function issueFromLot(store: InventoryStore, lotId: string, qty: number, 
 }
 
 /** Plan a FEFO pick without changing anything. Throws if not enough sellable stock. */
-export function planFefo(store: InventoryStore, needs: Map<string, number>, today = localDay()): OrderLotAllocation[] {
+export function planFefo(store: InventoryStore, needs: Map<string, number>, today = localDay(), warehouseId?: string): OrderLotAllocation[] {
   const picks: OrderLotAllocation[] = [];
   const short: string[] = [];
   for (const [productId, need] of needs) {
     let left = need;
-    const lots = store.lots.filter(l => l.productId === productId && l.qty > 0 && !(l.expiryDate && l.expiryDate < today)).sort(fefo);
+    const lots = store.lots
+      .filter(l => l.productId === productId && l.qty > 0 && !(l.expiryDate && l.expiryDate < today) && (!warehouseId || whOf(l) === warehouseId))
+      .sort(fefo);
     for (const lot of lots) {
       if (left <= 0) break;
       const take = Math.min(left, lot.qty);
-      picks.push({ productId, lotId: lot.id, lotNo: lot.lotNo, expiryDate: lot.expiryDate, qty: take });
+      const p = store.products.find(x => x.id === productId);
+      picks.push({ productId, lotId: lot.id, lotNo: lot.lotNo, expiryDate: lot.expiryDate, qty: take, unitCost: lot.cost ?? p?.cost });
       left -= take;
     }
     if (left > 0) {
       const p = store.products.find(x => x.id === productId);
-      short.push(`${p?.sku || productId} cần ${need}, còn ${need - left} hàng còn hạn`);
+      const elsewhere = warehouseId ? sellableQty(store, productId, today) - (need - left) : 0;
+      short.push(`${p?.sku || productId} cần ${need}, còn ${need - left} hàng còn hạn${elsewhere > 0 ? ` trong kho này (kho khác còn ${elsewhere})` : ''}`);
     }
   }
   if (short.length) throw new StockError(`Không đủ hàng: ${short.join('; ')}`);
@@ -180,14 +215,14 @@ const needsOf = (order: Pick<OrderRecord, 'items'>) => {
 };
 
 /** Is there enough sellable stock for this order? Returns the shortage text or null. */
-export function checkOrderStock(store: InventoryStore, order: Pick<OrderRecord, 'items'>, today = localDay()): string | null {
-  try { planFefo(store, needsOf(order), today); return null; } catch (e: any) { return e.message; }
+export function checkOrderStock(store: InventoryStore, order: Pick<OrderRecord, 'items' | 'warehouseId'>, today = localDay()): string | null {
+  try { planFefo(store, needsOf(order), today, order.warehouseId || MAIN_WAREHOUSE); return null; } catch (e: any) { return e.message; }
 }
 
-/** Issue an order's goods FEFO and remember the lots on the order. */
+/** Issue an order's goods FEFO from its warehouse and remember the lots on the order. */
 export function commitOrderStock(store: InventoryStore, order: OrderRecord, by?: string, today = localDay()): void {
   if (order.lotAllocations?.length) return; // already issued
-  const picks = planFefo(store, needsOf(order), today);
+  const picks = planFefo(store, needsOf(order), today, order.warehouseId || MAIN_WAREHOUSE);
   for (const pick of picks) {
     const lot = store.lots.find(l => l.id === pick.lotId)!;
     lot.qty -= pick.qty;
@@ -204,7 +239,8 @@ export function releaseOrderStock(store: InventoryStore, order: OrderRecord, typ
       let lot = store.lots.find(l => l.id === a.lotId);
       if (!lot) { // lot record was removed — recreate it so the stock isn't lost
         const p = store.products.find(x => x.id === a.productId);
-        lot = { id: a.lotId, productId: a.productId, sku: p?.sku || '', lotNo: a.lotNo, expiryDate: a.expiryDate, qty: 0, receivedAt: new Date().toISOString() };
+        lot = { id: a.lotId, productId: a.productId, sku: p?.sku || '', lotNo: a.lotNo, expiryDate: a.expiryDate, qty: 0, receivedAt: new Date().toISOString(),
+          ...(order.warehouseId && order.warehouseId !== MAIN_WAREHOUSE ? { warehouseId: order.warehouseId } : {}) };
         store.lots.push(lot);
       }
       lot.qty += a.qty;
@@ -213,10 +249,53 @@ export function releaseOrderStock(store: InventoryStore, order: OrderRecord, typ
   } else {
     // Order confirmed before lot tracking existed: return into a dated "HOAN-KHO" lot.
     for (const [productId, qty] of needsOf(order)) {
-      receive(store, { productId, lotNo: 'HOAN-KHO', qty, type, ref: order.code, by, note: `${order.customerName} (đơn trước khi quản lý lô)` });
+      receive(store, { productId, lotNo: 'HOAN-KHO', qty, type, ref: order.code, by, note: `${order.customerName} (đơn trước khi quản lý lô)`, warehouseId: order.warehouseId });
     }
   }
   order.lotAllocations = [];
+}
+
+/**
+ * Partial return: put `qty` of a product back into the lots this order took it
+ * from (latest-expiry lot first, so the oldest stock stays sold) and shrink the
+ * order's allocations to match.
+ */
+export function returnOrderUnits(store: InventoryStore, order: OrderRecord, productId: string, qty: number, by?: string, ref?: string): void {
+  let left = qty;
+  const allocs = (order.lotAllocations || []).filter(a => a.productId === productId)
+    .sort((a, b) => (b.expiryDate || '9999-12-31').localeCompare(a.expiryDate || '9999-12-31'));
+  for (const a of allocs) {
+    if (left <= 0) break;
+    const back = Math.min(left, a.qty);
+    let lot = store.lots.find(l => l.id === a.lotId);
+    if (!lot) {
+      const p = store.products.find(x => x.id === productId);
+      lot = { id: a.lotId, productId, sku: p?.sku || '', lotNo: a.lotNo, expiryDate: a.expiryDate, qty: 0, receivedAt: new Date().toISOString(),
+        ...(order.warehouseId && order.warehouseId !== MAIN_WAREHOUSE ? { warehouseId: order.warehouseId } : {}) };
+      store.lots.push(lot);
+    }
+    lot.qty += back;
+    move(store, lot, 'Nhập trả hàng', back, { ref: ref || order.code, by, note: `${order.customerName} · trả một phần ${order.code}` });
+    a.qty -= back;
+    left -= back;
+  }
+  order.lotAllocations = (order.lotAllocations || []).filter(a => a.qty > 0);
+  if (left > 0) {
+    receive(store, { productId, lotNo: 'HOAN-KHO', qty: left, type: 'Nhập trả hàng', ref: ref || order.code, by, note: `${order.customerName} (đơn trước khi quản lý lô)`, warehouseId: order.warehouseId });
+  }
+}
+
+/** Move part of a lot to another warehouse (keeps lot number, dates and cost). */
+export function transferLot(store: InventoryStore, lotId: string, qty: number, toWarehouseId: string, m: { ref?: string; by?: string; note?: string }): { from: LotRecord; to: LotRecord } {
+  const from = store.lots.find(l => l.id === lotId);
+  if (!from) throw new StockError('Không tìm thấy lô hàng');
+  if (whOf(from) === toWarehouseId) throw new StockError(`Lô ${from.lotNo} đã ở kho đích`);
+  issueFromLot(store, lotId, qty, 'Xuất chuyển kho', m);
+  const to = receive(store, {
+    productId: from.productId, lotNo: from.lotNo, qty, mfgDate: from.mfgDate, expiryDate: from.expiryDate, cost: from.cost,
+    type: 'Nhập chuyển kho', warehouseId: toWarehouseId, ...m, at: undefined,
+  });
+  return { from, to };
 }
 
 /**
@@ -238,9 +317,9 @@ export function ensureOpeningLots(store: InventoryStore, by = 'Hệ thống'): n
 }
 
 /** Per-product stock + expiry summary for the warehouse screen. */
-export function stockSummary(store: InventoryStore, today = localDay()) {
+export function stockSummary(store: InventoryStore, today = localDay(), warehouseId?: string) {
   return store.products.map(p => {
-    const lots = store.lots.filter(l => l.productId === p.id && l.qty > 0).sort(fefo);
+    const lots = store.lots.filter(l => l.productId === p.id && l.qty > 0 && (!warehouseId || whOf(l) === warehouseId)).sort(fefo);
     const warn = warnDaysOf(p);
     const by = (s: ExpiryStatus) => lots.filter(l => expiryStatus(l, today, warn) === s).reduce((a, l) => a + l.qty, 0);
     const dated = lots.filter(l => l.expiryDate && l.expiryDate >= today);
@@ -252,8 +331,32 @@ export function stockSummary(store: InventoryStore, today = localDay()) {
       lotCount: lots.length,
       nextExpiry: dated[0]?.expiryDate,
       value: lots.reduce((a, l) => a + l.qty * (l.cost ?? p.cost ?? 0), 0),
+      minStock: p.minStock, reorderQty: p.reorderQty,
     };
   });
+}
+
+/** Low-stock threshold of a product (reorder point). */
+export const DEFAULT_MIN_STOCK = Number(process.env.DEFAULT_MIN_STOCK || 10);
+export const minStockOf = (p: Pick<ProductRecord, 'minStock'>) => (typeof p.minStock === 'number' ? p.minStock : DEFAULT_MIN_STOCK);
+
+/**
+ * Products to reorder: active, sellable stock (company-wide) at or below the
+ * reorder point. Suggested qty = reorderQty, or enough to reach 2× the point.
+ * Quantities already on open purchase orders are counted as incoming.
+ */
+export function reorderSuggestions(store: InventoryStore, incoming: Map<string, number> = new Map(), today = localDay()) {
+  return store.products
+    .filter(p => p.status === 'Đang bán')
+    .map(p => {
+      const sellable = sellableQty(store, p.id, today);
+      const min = minStockOf(p);
+      const onOrder = incoming.get(p.id) || 0;
+      const suggest = Math.max(0, (p.reorderQty || Math.max(1, min * 2 - sellable)) - onOrder);
+      return { productId: p.id, sku: p.sku, name: p.name, unit: p.unit, sellable, minStock: min, onOrder, suggestQty: suggest, cost: p.cost };
+    })
+    .filter(r => r.sellable <= r.minStock && r.suggestQty > 0)
+    .sort((a, b) => a.sellable / Math.max(1, a.minStock) - b.sellable / Math.max(1, b.minStock));
 }
 
 export function lotView(store: InventoryStore, lot: LotRecord, today = localDay()) {
@@ -266,7 +369,7 @@ export function lotView(store: InventoryStore, lot: LotRecord, today = localDay(
 }
 
 /** Next voucher code for today: PN-261118-01 … */
-export function nextVoucherCode(prefix: 'PN' | 'PX' | 'KK', existing: string[], now = new Date()): string {
+export function nextVoucherCode(prefix: 'PN' | 'PX' | 'KK' | 'CK' | 'TH' | 'PO', existing: string[], now = new Date()): string {
   const day = `${prefix}-${codeDay(now)}-`;
   const max = existing.filter(c => c.startsWith(day)).map(c => Number(c.slice(day.length)) || 0).reduce((a, b) => Math.max(a, b), 0);
   return `${day}${String(max + 1).padStart(2, '0')}`;

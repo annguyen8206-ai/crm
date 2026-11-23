@@ -4,16 +4,22 @@ import { requirePerm, hasPerm, isAdmin, roleKeyOf } from '../rbac';
 import { pageOf, digitsOnly, phoneMatches } from '../http-util';
 import { scopeList, canAccessBranch, enforceBranchOnCreate } from '../branch-scope';
 import type {
-  CustomerRecord, ProductRecord, OrderRecord, VisitRecord, OrderStatus, PriceTier, B2BChannel, SalesTarget,
+  CustomerRecord, ProductRecord, OrderRecord, OrderItem, VisitRecord, OrderStatus, PriceTier, B2BChannel, SalesTarget,
 } from '../commerce-types';
 import { PRICE_TIERS, CHANNEL_DEFAULT_TIER } from '../commerce-types';
 import { evaluatePromotion, localYmd } from '../promotions';
-import { checkOrderStock, commitOrderStock, releaseOrderStock, receive, sellableQty, StockError } from '../inventory';
+import {
+  checkOrderStock, commitOrderStock, releaseOrderStock, returnOrderUnits, receive, sellableQty, StockError,
+  nextVoucherCode, warehouseList, MAIN_WAREHOUSE,
+} from '../inventory';
 import {
   buildOrderItems, orderTotals, paymentStatusOf, approvalReasons, customerStats, receivables, isRevenueOrder,
-  pointsToCredit, tierForPoints, computeRfm, repurchaseDue, inactiveAccounts, distanceMeters,
+  pointsToCredit, pointsForAmount, tierForPoints, computeRfm, repurchaseDue, inactiveAccounts, distanceMeters,
   CHECKIN_MAX_DISTANCE_M, repKpis, commerceDashboard, addDays, ymd,
 } from '../commerce';
+import { planReturn, applyReturnToOrder, POINT_VALUE_VND, grossMargin, type MarginGroup } from '../order-ops';
+import { companyInfo } from '../brand';
+import { buildInvoicePayload, issueEInvoice } from '../integrations/einvoice';
 import { dayOf, codeDay } from '../dates';
 
 const nowIso = () => new Date().toISOString();
@@ -47,6 +53,13 @@ export function recomputeCustomer(customerId: string): void {
   if (c.type === 'B2C') c.loyaltyTier = tierForPoints(c.lifetimePoints || 0);
 }
 
+/** Append to the loyalty-point ledger (earn, spend, claw-back, refund). */
+export function logPoints(customerId: string, delta: number, reason: string, ref: string | undefined, by: string): void {
+  if (!delta) return;
+  const log = (dbStore.collections.pointLedger ||= []) as any[];
+  log.unshift({ id: `pt-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, customerId, delta, reason, ref, by, at: nowIso() });
+}
+
 /** Credit loyalty points once an order is delivered + paid. */
 function creditPoints(order: OrderRecord): void {
   const pts = pointsToCredit(order);
@@ -56,6 +69,23 @@ function creditPoints(order: OrderRecord): void {
   order.pointsEarned = pts;
   c.loyaltyPoints = (c.loyaltyPoints || 0) + pts;
   c.lifetimePoints = (c.lifetimePoints || 0) + pts;
+  logPoints(c.id, pts, 'Tích điểm đơn hàng', order.code, 'Hệ thống');
+}
+
+/** Payment method that spends the customer's prepaid balance. */
+export const CREDIT_METHOD = 'Số dư khách hàng';
+
+/**
+ * Change a customer's prepaid balance (số dư trả trước) and log it. Positive =
+ * money held for the customer (deposit, overpayment, refund kept on account).
+ */
+export function adjustCredit(customerId: string, delta: number, reason: string, ref: string | undefined, by: string): number {
+  const c = dbStore.customers.find(x => x.id === customerId);
+  if (!c || !delta) return c?.creditBalance || 0;
+  c.creditBalance = Math.max(0, Math.round((c.creditBalance || 0) + delta));
+  const log = (dbStore.collections.creditLedger ||= []) as any[];
+  log.unshift({ id: `cr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, customerId, delta: Math.round(delta), balanceAfter: c.creditBalance, reason, ref, by, at: nowIso() });
+  return c.creditBalance;
 }
 
 // Stock now moves by lot (FEFO) — see server/inventory.ts.
@@ -63,7 +93,8 @@ function creditPoints(order: OrderRecord): void {
 /**
  * Apply a payment to an order: caps at the outstanding balance, updates payment
  * status, credits loyalty points and refreshes customer stats. Shared by the
- * manual payment endpoint and the bank-webhook reconciler.
+ * manual payment endpoint and the bank-webhook reconciler. Paying with
+ * CREDIT_METHOD spends the customer's prepaid balance.
  */
 export function recordOrderPayment(
   o: OrderRecord, amount: number, method: string, reference: string | undefined, by: string,
@@ -73,7 +104,13 @@ export function recordOrderPayment(
   if (!Number.isFinite(amt) || amt <= 0) return { ok: false, error: 'Số tiền không hợp lệ' };
   const balance = Math.max(0, o.total - o.paidAmount);
   if (balance <= 0) return { ok: false, error: 'Đơn đã thanh toán đủ' };
-  const applied = Math.min(amt, balance);
+  let applied = Math.min(amt, balance);
+  if (method === CREDIT_METHOD) {
+    const available = dbStore.customers.find(x => x.id === o.customerId)?.creditBalance || 0;
+    if (available <= 0) return { ok: false, error: 'Khách không có số dư trả trước' };
+    applied = Math.min(applied, available);
+    adjustCredit(o.customerId, -applied, 'Thanh toán đơn hàng', o.code, by);
+  }
   const at = nowIso();
   o.payments.push({ id: `pay-${Date.now()}-${Math.floor(Math.random() * 1000)}`, amount: applied, method, reference, at, by });
   o.paidAmount += applied;
@@ -108,32 +145,44 @@ export function allocateCollection(
   return { allocations, unallocated: left };
 }
 
+/** How money taken on an order can be given back. */
+export const REFUND_METHODS = ['Tiền mặt', 'Chuyển khoản', 'Bù trừ công nợ', 'Ghi có cho khách'] as const;
+
 /**
- * A cancelled / returned order that was (partly) paid: record where the money
- * went so it doesn't silently vanish from the books. `Bù trừ công nợ` nets it
- * against the customer's other open orders (oldest first); whatever is left —
- * or everything, for any other method — is refunded to the customer.
- * The order's payment history keeps a negative "Hoàn tiền" line.
+ * Give back `amount` of what was paid on an order (cancel, full or partial
+ * return) and record where it went so it never silently vanishes from the books:
+ *   Bù trừ công nợ    → paid onto the customer's other open orders, oldest first;
+ *   Ghi có cho khách  → kept as the customer's prepaid balance;
+ *   Tiền mặt / CK     → handed back.
+ * Whatever an offset can't place is kept as prepaid balance. The order keeps a
+ * negative line per destination in its payment history.
  */
-export function refundOrderPayments(o: OrderRecord, method: string, by: string) {
-  const amount = Math.round(o.paidAmount);
-  let offset: ReturnType<typeof allocateCollection> | undefined;
-  let refunded = amount;
-  if (method === 'Bù trừ công nợ') {
-    offset = allocateCollection(o.customerId, amount, 'Bù trừ công nợ', `Chuyển từ đơn ${o.code}`, by);
-    refunded = offset.unallocated;
-  }
+export function refundOrderPayments(o: OrderRecord, method: string, by: string, amountArg?: number) {
+  const amount = Math.max(0, Math.min(Math.round(amountArg ?? o.paidAmount), Math.round(o.paidAmount)));
   const at = nowIso();
-  if (offset && amount - refunded > 0) {
-    o.payments.push({ id: `pay-${Date.now()}-o`, amount: -(amount - refunded), method: 'Bù trừ công nợ',
-      reference: offset.allocations.map(a => a.orderCode).join(', '), at, by });
+  const out = { amount, refunded: 0, credited: 0, offset: [] as Array<{ orderId: string; orderCode: string; amount: number }> };
+  if (!amount) return out;
+  let left = amount;
+  if (method === 'Bù trừ công nợ') {
+    const r = allocateCollection(o.customerId, left, 'Bù trừ công nợ', `Chuyển từ đơn ${o.code}`, by);
+    out.offset = r.allocations;
+    const moved = left - r.unallocated;
+    if (moved > 0) o.payments.push({ id: `pay-${Date.now()}-o`, amount: -moved, method: 'Bù trừ công nợ', reference: r.allocations.map(a => a.orderCode).join(', '), at, by });
+    left = r.unallocated;
   }
-  if (refunded > 0) {
-    o.payments.push({ id: `pay-${Date.now()}-r`, amount: -refunded, method: `Hoàn tiền (${method === 'Bù trừ công nợ' ? 'Tiền mặt' : method})`, at, by });
+  if (left > 0 && (method === 'Ghi có cho khách' || method === 'Bù trừ công nợ')) {
+    adjustCredit(o.customerId, left, method === 'Bù trừ công nợ' ? 'Phần thừa sau bù trừ công nợ' : 'Ghi có tiền hoàn đơn', o.code, by);
+    o.payments.push({ id: `pay-${Date.now()}-c`, amount: -left, method: 'Ghi có cho khách', at, by });
+    out.credited = left;
+    left = 0;
+  }
+  if (left > 0) {
+    o.payments.push({ id: `pay-${Date.now()}-r`, amount: -left, method: `Hoàn tiền (${method})`, at, by });
+    out.refunded = left;
   }
   o.refundedAmount = (o.refundedAmount || 0) + amount;
-  o.paidAmount = 0;
-  return { amount, refunded, offset: offset?.allocations || [] };
+  o.paidAmount -= amount;
+  return out;
 }
 
 const CUSTOMER_EDITABLE:Array<keyof CustomerRecord> = [
@@ -164,6 +213,7 @@ function sanitizeCustomerPatch(body: any, type: CustomerRecord['type']): Partial
 const PRODUCT_EDITABLE: Array<keyof ProductRecord> = [
   'sku', 'barcode', 'name', 'brand', 'category', 'unit', 'packSize', 'prices', 'cost', 'vatRate',
   'repurchaseCycleDays', 'stock', 'status', 'imageUrl', 'description', 'trackExpiry', 'expiryWarningDays',
+  'minStock', 'reorderQty',
 ];
 
 function sanitizeProductPatch(body: any): Partial<ProductRecord> {
@@ -175,7 +225,7 @@ function sanitizeProductPatch(body: any): Partial<ProductRecord> {
       const prices: Partial<Record<PriceTier, number>> = {};
       for (const t of PRICE_TIERS) { const n = num(v?.[t]); if (n !== undefined && n >= 0) prices[t] = n; }
       out.prices = prices;
-    } else if (['packSize', 'cost', 'vatRate', 'repurchaseCycleDays', 'stock', 'expiryWarningDays'].includes(k)) {
+    } else if (['packSize', 'cost', 'vatRate', 'repurchaseCycleDays', 'stock', 'expiryWarningDays', 'minStock', 'reorderQty'].includes(k)) {
       const n = num(v);
       (out as any)[k] = n === undefined ? undefined : Math.max(0, n);
     } else if (k === 'trackExpiry') {
@@ -191,7 +241,7 @@ function sanitizeProductPatch(body: any): Partial<ProductRecord> {
 /** Debt / credit fields are hidden from roles that may not see receivables (Marketing). */
 function customerForRole<T extends CustomerRecord>(req: Request, c: T): T {
   if (hasPerm(req.authUser?.role, 'canViewReceivables')) return c;
-  const { outstandingDebt: _d, creditLimit: _l, paymentTermDays: _t, ...rest } = c;
+  const { outstandingDebt: _d, creditLimit: _l, paymentTermDays: _t, creditBalance: _b, ...rest } = c;
   return rest as T;
 }
 
@@ -204,6 +254,81 @@ const TRANSITIONS: Record<OrderStatus, Partial<Record<OrderStatus, 'canManageOrd
   'Đã huỷ': {},
   'Trả hàng': {},
 };
+
+/** Oldest overdue debt of a customer, in days (0 = nothing overdue). */
+function maxDaysOverdueOf(customerId: string): number {
+  return receivables(dbStore.orders.filter(o => o.customerId === customerId)).reduce((m, r) => Math.max(m, r.daysOverdue), 0);
+}
+
+/** Warehouse an order ships from: asked for → the customer's branch warehouse → main. */
+function orderWarehouse(c: CustomerRecord, asked: unknown): string | { error: string } {
+  const list = warehouseList(dbStore.collections).filter(w => w.active !== false);
+  if (asked) {
+    const w = list.find(x => x.id === String(asked));
+    return w ? w.id : { error: 'Kho xuất hàng không hợp lệ' };
+  }
+  return list.find(w => w.branchId && w.branchId === c.branchId)?.id || MAIN_WAREHOUSE;
+}
+
+type Priced = {
+  items: OrderItem[];
+  totals: ReturnType<typeof orderTotals>;
+  promotionCode?: string; promotionDiscount: number;
+  pointsRedeemed: number; pointsDiscount: number;
+  reasons: string[];
+  warehouseId: string;
+};
+
+/**
+ * Price an order request exactly the same way for create and edit: price list,
+ * promotion, loyalty points, stock check in the shipping warehouse.
+ * `existing` = the order being edited (its own promotion use doesn't count).
+ */
+function priceOrder(req: Request, c: CustomerRecord, body: any, existing?: OrderRecord): Priced | { error: string } {
+  let items: OrderItem[];
+  try {
+    items = buildOrderItems(body.items, dbStore.products, c.priceTier, hasPerm(req.authUser?.role, 'canApproveOrders'));
+  } catch (e: any) {
+    return { error: e.message };
+  }
+  const otherOrders = existing ? dbStore.orders.filter(o => o.id !== existing.id) : dbStore.orders;
+  // Promotion (pre-approved by marketing → excluded from the rep-discount check).
+  let promotionCode: string | undefined;
+  let promotionDiscount = 0;
+  const promoCode = str(body.promotionCode, 50)?.toUpperCase();
+  if (promoCode) {
+    const promo = dbStore.promotions.find(p => p.code === promoCode);
+    if (!promo) return { error: `Không có chương trình ${promoCode}` };
+    const r = evaluatePromotion(promo, { customer: c, items, products: dbStore.products, orders: otherOrders, today: localYmd() });
+    if ('reason' in r) return { error: `CTKM ${promoCode}: ${r.reason}` };
+    promotionCode = promo.code;
+    promotionDiscount = r.discount;
+    items = [...items, ...r.giftItems];
+  }
+  const wh = orderWarehouse(c, body.warehouseId);
+  if (typeof wh !== 'string') return wh;
+  // Enough non-expired stock for every line (gifts included) in that warehouse?
+  // Checked even for orders that will wait for approval, so nobody approves an order we can't ship.
+  const shortage = checkOrderStock(dbStore, { items, warehouseId: wh });
+  if (shortage) return { error: shortage };
+
+  const manualDiscount = num(body.discountAmount) || 0;
+  const subtotal = items.reduce((s, i) => s + i.lineTotal, 0);
+  // Loyalty points spent as money off (B2C). Capped by balance and by what is left to pay.
+  let pointsRedeemed = Math.max(0, Math.floor(num(body.redeemPoints) || 0));
+  if (pointsRedeemed && c.type !== 'B2C') return { error: 'Chỉ khách lẻ (B2C) dùng được điểm thưởng' };
+  if (pointsRedeemed > (c.loyaltyPoints || 0)) return { error: `Khách chỉ còn ${c.loyaltyPoints || 0} điểm` };
+  const room = Math.max(0, subtotal - manualDiscount - promotionDiscount);
+  pointsRedeemed = Math.min(pointsRedeemed, Math.floor(room / POINT_VALUE_VND));
+  const pointsDiscount = pointsRedeemed * POINT_VALUE_VND;
+
+  const totals = orderTotals(items, manualDiscount + promotionDiscount + pointsDiscount, num(body.shippingFee) || 0);
+  const reasons = approvalReasons(c, c.outstandingDebt || 0, {
+    items, ...totals, paidAmount: existing?.paidAmount || 0,
+    discountAmount: Math.max(0, totals.discountAmount - promotionDiscount - pointsDiscount),
+  }, maxDaysOverdueOf(c.id));
+  return { items, totals, promotionCode, promotionDiscount, pointsRedeemed, pointsDiscount, reasons, warehouseId: wh };
+}
 
 export function registerCommerceRoutes(app: Express): void {
   // ================================================================ customers
@@ -329,6 +454,36 @@ export function registerCommerceRoutes(app: Express): void {
     res.json({ success: true, customer: c });
   });
 
+  /** Prepaid balance: deposit (nạp tiền trước) or pay out (rút / hoàn lại) money held for a customer. */
+  app.post('/api/customers/:id/credit', requirePerm('canManageOrders'), (req, res) => {
+    const c = dbStore.customers.find(x => x.id === req.params.id);
+    if (!c) return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
+    if (!canAccessBranch(req, c.branchId)) return res.status(403).json({ error: 'Khách hàng thuộc chi nhánh khác' });
+    const amount = Math.round(Number(req.body?.amount));
+    if (!Number.isFinite(amount) || amount === 0) return res.status(400).json({ error: 'Số tiền không hợp lệ' });
+    if (amount < 0 && !hasPerm(req.authUser?.role, 'canApproveOrders')) return res.status(403).json({ error: 'Chỉ Kế toán / Quản lý được hoàn số dư cho khách' });
+    if (amount < 0 && -amount > (c.creditBalance || 0)) return res.status(400).json({ error: `Số dư chỉ còn ${(c.creditBalance || 0).toLocaleString('vi-VN')}đ` });
+    const method = str(req.body?.method, 50) || 'Tiền mặt';
+    const reason = str(req.body?.reason, 300) || (amount > 0 ? `Khách nạp trước (${method})` : `Hoàn số dư cho khách (${method})`);
+    adjustCredit(c.id, amount, reason, str(req.body?.reference, 100), actor(req));
+    // A deposit can settle open debt straight away when asked.
+    let applied: ReturnType<typeof allocateCollection> | undefined;
+    if (amount > 0 && req.body?.applyToDebt) {
+      applied = allocateCollection(c.id, Math.min(amount, c.creditBalance || 0), CREDIT_METHOD, 'Cấn trừ số dư', actor(req));
+    }
+    res.json({ success: true, customer: c, applied });
+  });
+
+  app.get('/api/customers/:id/ledgers', requirePerm('canViewCustomers'), (req, res) => {
+    const c = dbStore.customers.find(x => x.id === req.params.id);
+    if (!c) return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
+    if (!canAccessBranch(req, c.branchId)) return res.status(403).json({ error: 'Khách hàng thuộc chi nhánh khác' });
+    const points = ((dbStore.collections.pointLedger || []) as any[]).filter(x => x.customerId === c.id).slice(0, 200);
+    const credit = hasPerm(req.authUser?.role, 'canViewReceivables')
+      ? ((dbStore.collections.creditLedger || []) as any[]).filter(x => x.customerId === c.id).slice(0, 200) : [];
+    res.json({ points, credit, creditBalance: hasPerm(req.authUser?.role, 'canViewReceivables') ? c.creditBalance || 0 : undefined });
+  });
+
   // ================================================================ products
   app.get('/api/products', (req, res) => {
     const { search, category, status, brand } = req.query as Record<string, string | undefined>;
@@ -435,36 +590,12 @@ export function registerCommerceRoutes(app: Express): void {
     if (!canAccessBranch(req, c.branchId)) return res.status(403).json({ error: 'Khách hàng thuộc chi nhánh khác' });
     if (c.status === 'Ngừng giao dịch') return res.status(400).json({ error: 'Khách hàng đã ngừng giao dịch' });
 
-    let items;
-    try {
-      items = buildOrderItems(body.items, dbStore.products, c.priceTier, hasPerm(req.authUser?.role, 'canApproveOrders'));
-    } catch (e: any) {
-      return res.status(400).json({ error: e.message });
-    }
-    // Promotion (pre-approved by marketing → excluded from the rep-discount check).
-    let promotionCode: string | undefined;
-    let promotionDiscount = 0;
-    const promoCode = str(body.promotionCode, 50)?.toUpperCase();
-    if (promoCode) {
-      const promo = dbStore.promotions.find(p => p.code === promoCode);
-      if (!promo) return res.status(400).json({ error: `Không có chương trình ${promoCode}` });
-      const r = evaluatePromotion(promo, { customer: c, items, products: dbStore.products, orders: dbStore.orders, today: localYmd() });
-      if ('reason' in r) return res.status(400).json({ error: `CTKM ${promoCode}: ${r.reason}` });
-      promotionCode = promo.code;
-      promotionDiscount = r.discount;
-      items = [...items, ...r.giftItems];
-    }
-    // Enough non-expired stock for every line (gifts included)? Checked even for
-    // orders that will wait for approval, so nobody approves an order we can't ship.
-    const shortage = checkOrderStock(dbStore, { items });
-    if (shortage) return res.status(400).json({ error: shortage });
-    const manualDiscount = num(body.discountAmount) || 0;
-    const totals = orderTotals(items, manualDiscount + promotionDiscount, num(body.shippingFee) || 0);
-    const upfront = Math.min(totals.total, Math.max(0, num(body.payment?.amount) || 0));
-    const reasons = approvalReasons(c, c.outstandingDebt || 0, {
-      items, ...totals, paidAmount: upfront,
-      discountAmount: Math.max(0, totals.discountAmount - promotionDiscount),
-    });
+    const priced = priceOrder(req, c, body);
+    if ('error' in priced) return res.status(400).json({ error: priced.error });
+    const { items, totals, promotionCode, promotionDiscount, pointsRedeemed, pointsDiscount, reasons, warehouseId } = priced;
+
+    const upfrontWanted = Math.min(totals.total, Math.max(0, num(body.payment?.amount) || 0));
+    const payMethod = str(body.payment?.method) || 'Tiền mặt';
     const createdAt = nowIso();
     const o: OrderRecord = {
       id: `ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -478,11 +609,13 @@ export function registerCommerceRoutes(app: Express): void {
       ...totals,
       promotionCode,
       promotionDiscount: promotionDiscount || undefined,
-      paidAmount: upfront,
-      paymentStatus: paymentStatusOf(totals.total, upfront),
-      payments: upfront > 0 ? [{ id: `pay-${Date.now()}`, amount: upfront, method: str(body.payment?.method) || 'Tiền mặt', reference: str(body.payment?.reference), at: createdAt, by: actor(req) }] : [],
-      status: reasons.length ? 'Chờ duyệt' : 'Đã xác nhận',
-      approvalReasons: reasons.length ? reasons : undefined,
+      pointsRedeemed: pointsRedeemed || undefined,
+      pointsDiscount: pointsDiscount || undefined,
+      warehouseId: warehouseId !== MAIN_WAREHOUSE ? warehouseId : undefined,
+      paidAmount: 0,
+      paymentStatus: 'Chưa thanh toán',
+      payments: [],
+      status: 'Chờ duyệt',
       dueDate: c.type === 'B2B' && c.paymentTermDays ? addDays(dayOf(createdAt), c.paymentTermDays) : dayOf(createdAt),
       deliveryAddress: str(body.deliveryAddress) || c.address,
       expectedDeliveryDate: str(body.expectedDeliveryDate, 10),
@@ -491,14 +624,142 @@ export function registerCommerceRoutes(app: Express): void {
       createdBy: actor(req),
       createdAt,
     };
-    if (o.status === 'Đã xác nhận') commitOrderStock(dbStore, o, actor(req));
+    // Points are spent as soon as the order exists (given back if it is cancelled).
+    if (pointsRedeemed) {
+      c.loyaltyPoints = (c.loyaltyPoints || 0) - pointsRedeemed;
+      logPoints(c.id, -pointsRedeemed, 'Dùng điểm trừ tiền đơn', o.code, actor(req));
+    }
     dbStore.orders.unshift(o);
+    // Upfront payment (cash / transfer / prepaid balance). With prepaid balance the
+    // amount actually applied may be smaller — the approval check uses what was paid.
+    if (upfrontWanted > 0) {
+      const r = recordOrderPayment(o, upfrontWanted, payMethod, str(body.payment?.reference), actor(req));
+      if ('error' in r && payMethod === CREDIT_METHOD) {
+        dbStore.orders.shift();
+        if (pointsRedeemed) { c.loyaltyPoints = (c.loyaltyPoints || 0) + pointsRedeemed; logPoints(c.id, pointsRedeemed, 'Hoàn điểm (đơn không tạo được)', o.code, actor(req)); }
+        return res.status(400).json({ error: r.error });
+      }
+    }
+    const finalReasons = approvalReasons(c, c.outstandingDebt || 0, {
+      items, ...totals, paidAmount: o.paidAmount, discountAmount: Math.max(0, totals.discountAmount - promotionDiscount - pointsDiscount),
+    }, maxDaysOverdueOf(c.id));
+    if (!finalReasons.length) {
+      o.status = 'Đã xác nhận';
+      commitOrderStock(dbStore, o, actor(req));
+    } else {
+      o.approvalReasons = finalReasons;
+    }
+    void reasons;
     if (o.visitId) {
       const v = dbStore.visits.find(x => x.id === o.visitId);
       if (v) v.orderId = o.id;
     }
     recomputeCustomer(c.id);
-    res.status(201).json({ success: true, order: o, needsApproval: reasons.length > 0 });
+    res.status(201).json({ success: true, order: o, needsApproval: finalReasons.length > 0 });
+  });
+
+  /**
+   * Edit an order that is still waiting for approval (lines, discounts, promotion,
+   * points, delivery info). Recalculated exactly like a new order: if nothing
+   * needs approval any more it is confirmed and the stock issued.
+   */
+  app.put('/api/orders/:id', requirePerm('canManageOrders'), (req, res) => {
+    const o = dbStore.orders.find(x => x.id === req.params.id);
+    if (!o) return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
+    if (!canAccessBranch(req, o.branchId)) return res.status(403).json({ error: 'Đơn hàng thuộc chi nhánh khác' });
+    if (isRep(req) && o.salesRep !== actor(req) && o.createdBy !== actor(req)) return res.status(403).json({ error: 'Đây không phải đơn của bạn' });
+    if (o.status !== 'Chờ duyệt') return res.status(400).json({ error: `Chỉ sửa được đơn đang chờ duyệt (đơn đang "${o.status}")` });
+    const c = dbStore.customers.find(x => x.id === o.customerId);
+    if (!c) return res.status(400).json({ error: 'Khách hàng của đơn không còn tồn tại' });
+    const body = req.body || {};
+
+    // Give the order's points back while re-pricing, so they can be re-spent.
+    const heldPoints = o.pointsRedeemed || 0;
+    c.loyaltyPoints = (c.loyaltyPoints || 0) + heldPoints;
+    const priced = priceOrder(req, c, { ...body, warehouseId: body.warehouseId ?? o.warehouseId }, o);
+    if ('error' in priced) { c.loyaltyPoints -= heldPoints; return res.status(400).json({ error: priced.error }); }
+    const { items, totals, promotionCode, promotionDiscount, pointsRedeemed, pointsDiscount, warehouseId } = priced;
+    if (totals.total < o.paidAmount) { c.loyaltyPoints -= heldPoints; return res.status(400).json({ error: `Tổng mới (${totals.total.toLocaleString('vi-VN')}đ) nhỏ hơn số đã thu (${o.paidAmount.toLocaleString('vi-VN')}đ)` }); }
+    c.loyaltyPoints -= pointsRedeemed;
+    if (pointsRedeemed !== heldPoints) logPoints(c.id, heldPoints - pointsRedeemed, 'Sửa điểm dùng cho đơn', o.code, actor(req));
+
+    Object.assign(o, {
+      items, ...totals, promotionCode, promotionDiscount: promotionDiscount || undefined,
+      pointsRedeemed: pointsRedeemed || undefined, pointsDiscount: pointsDiscount || undefined,
+      warehouseId: warehouseId !== MAIN_WAREHOUSE ? warehouseId : undefined,
+      paymentStatus: paymentStatusOf(totals.total, o.paidAmount),
+      editedAt: nowIso(), editedBy: actor(req), updatedAt: nowIso(),
+    });
+    if ('deliveryAddress' in body) o.deliveryAddress = str(body.deliveryAddress) || c.address;
+    if ('expectedDeliveryDate' in body) o.expectedDeliveryDate = str(body.expectedDeliveryDate, 10);
+    if ('notes' in body) o.notes = str(body.notes, 2000);
+    if ('channel' in body && str(body.channel)) o.channel = str(body.channel)!;
+
+    const reasons = approvalReasons(c, c.outstandingDebt || 0, {
+      items, ...totals, paidAmount: o.paidAmount, discountAmount: Math.max(0, totals.discountAmount - promotionDiscount - pointsDiscount),
+    }, maxDaysOverdueOf(c.id));
+    if (!reasons.length) {
+      try { commitOrderStock(dbStore, o, actor(req)); } catch (e: any) {
+        if (e instanceof StockError) return res.status(400).json({ error: e.message });
+        throw e;
+      }
+      o.status = 'Đã xác nhận';
+      o.approvalReasons = undefined;
+    } else {
+      o.approvalReasons = reasons;
+    }
+    recomputeCustomer(c.id);
+    res.json({ success: true, order: o, needsApproval: reasons.length > 0 });
+  });
+
+  /**
+   * Partial return (trả hàng một phần) of a delivered / in-delivery order.
+   * Body: { lines: [{ productId, quantity, isGift? }], reason, refundMethod }.
+   * Goods go back into the lots they came from; the order total shrinks; money
+   * paid above the new total is refunded / offset / kept as prepaid balance.
+   */
+  app.post('/api/orders/:id/returns', requirePerm('canApproveOrders'), (req, res) => {
+    const o = dbStore.orders.find(x => x.id === req.params.id);
+    if (!o) return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
+    if (!canAccessBranch(req, o.branchId)) return res.status(403).json({ error: 'Đơn hàng thuộc chi nhánh khác' });
+    if (o.status !== 'Đang giao' && o.status !== 'Đã giao') return res.status(400).json({ error: 'Chỉ trả hàng cho đơn đang giao / đã giao' });
+    const reason = str(req.body?.reason, 500);
+    if (!reason) return res.status(400).json({ error: 'Cần lý do trả hàng' });
+    let plan: ReturnType<typeof planReturn>;
+    try { plan = planReturn(o, req.body?.lines); } catch (e: any) { return res.status(400).json({ error: e.message }); }
+
+    const code = nextVoucherCode('TH', dbStore.orders.flatMap(x => (x.returns || []).map(r => r.code)));
+    for (const l of plan.lines) returnOrderUnits(dbStore, o, l.productId, l.quantity, actor(req), code);
+    applyReturnToOrder(o, plan);
+    const c = dbStore.customers.find(x => x.id === o.customerId);
+    // Points spent on the returned share come back; points earned shrink to the new total.
+    if (c && plan.pointsBack) {
+      c.loyaltyPoints = (c.loyaltyPoints || 0) + plan.pointsBack;
+      logPoints(c.id, plan.pointsBack, 'Hoàn điểm trả hàng', code, actor(req));
+    }
+    if (c && o.pointsEarned) {
+      const keep = pointsForAmount(o.total);
+      const back = Math.max(0, o.pointsEarned - keep);
+      if (back) {
+        c.loyaltyPoints = Math.max(0, (c.loyaltyPoints || 0) - back);
+        c.lifetimePoints = Math.max(0, (c.lifetimePoints || 0) - back);
+        o.pointsEarned = keep;
+        logPoints(c.id, -back, 'Thu hồi điểm trả hàng', code, actor(req));
+      }
+    }
+    const refundMethod = str(req.body?.refundMethod, 50) || 'Tiền mặt';
+    // A complete return leaves nothing to pay for (shipping included) → give back everything.
+    const giveBack = plan.complete ? o.paidAmount : Math.max(0, o.paidAmount - o.total);
+    const refund = giveBack > 0 ? refundOrderPayments(o, refundMethod, actor(req), giveBack) : undefined;
+    (o.returns ||= []).push({ id: `ret-${Date.now()}`, code, lines: plan.lines, amount: plan.amount, reason, refundMethod: refund ? refundMethod : undefined, at: nowIso(), by: actor(req) });
+    if (plan.complete) {
+      o.status = 'Trả hàng';
+      o.cancelledReason = reason;
+    }
+    o.paymentStatus = paymentStatusOf(o.total, o.paidAmount);
+    o.updatedAt = nowIso();
+    recomputeCustomer(o.customerId);
+    res.json({ success: true, order: o, returned: plan.amount, refund, code });
   });
 
   app.post('/api/orders/:id/approve', requirePerm('canApproveOrders'), (req, res) => {
@@ -548,8 +809,18 @@ export function registerCommerceRoutes(app: Express): void {
         if (c) {
           c.loyaltyPoints = Math.max(0, (c.loyaltyPoints || 0) - o.pointsEarned);
           c.lifetimePoints = Math.max(0, (c.lifetimePoints || 0) - o.pointsEarned);
+          logPoints(c.id, -o.pointsEarned, to === 'Trả hàng' ? 'Thu hồi điểm trả hàng' : 'Thu hồi điểm huỷ đơn', o.code, actor(req));
         }
         o.pointsEarned = 0;
+      }
+      // Points the customer spent on this order come back.
+      if (o.pointsRedeemed) {
+        const c = dbStore.customers.find(x => x.id === o.customerId);
+        if (c) {
+          c.loyaltyPoints = (c.loyaltyPoints || 0) + o.pointsRedeemed;
+          logPoints(c.id, o.pointsRedeemed, 'Hoàn điểm đã dùng', o.code, actor(req));
+        }
+        o.pointsRedeemed = 0;
       }
     }
     creditPoints(o);
@@ -678,7 +949,9 @@ export function registerCommerceRoutes(app: Express): void {
       collection = allocateCollection(v!.customerId, collected, str(b.collectionMethod) || 'Tiền mặt', `Viếng thăm ${v!.id}`, actor(req));
       v!.collectedAmount = collected - collection.unallocated || undefined;
       if (collection.unallocated > 0) {
-        v!.notes = [v!.notes, `Thu thừa ${collection.unallocated.toLocaleString('vi-VN')}đ so với công nợ — chưa ghi nhận.`].filter(Boolean).join('\n');
+        // More than the outlet owed: keep it as prepaid balance for its next orders.
+        adjustCredit(v!.customerId, collection.unallocated, 'Thu thừa khi viếng thăm', `Viếng thăm ${v!.id}`, actor(req));
+        v!.notes = [v!.notes, `Thu thừa ${collection.unallocated.toLocaleString('vi-VN')}đ so với công nợ — đã ghi vào số dư trả trước của khách.`].filter(Boolean).join('\n');
       }
     }
     if (Array.isArray(b.stockCheck)) {
@@ -713,6 +986,50 @@ export function registerCommerceRoutes(app: Express): void {
     const customers = scopeList(req, dbStore.customers, c => c.branchId);
     const sellable = (p: ProductRecord) => (dbStore.lots.some(l => l.productId === p.id) ? sellableQty(dbStore, p.id) : p.stock);
     res.json({ ...commerceDashboard(customers, orders, dbStore.products, from, to, new Date(), sellable), scope: seesAll ? 'company' : 'mine' });
+  });
+
+  /** Gross margin (lãi gộp) by product / customer / rep / month. */
+  app.get('/api/commerce/margin', requirePerm('canViewFinancialBI'), (req, res) => {
+    const today = ymd(new Date());
+    const from = String(req.query.from || `${today.slice(0, 7)}-01`).slice(0, 10);
+    const to = String(req.query.to || today).slice(0, 10);
+    const g = String(req.query.groupBy || 'product');
+    const groupBy = (['product', 'customer', 'rep', 'month'].includes(g) ? g : 'product') as MarginGroup;
+    res.json(grossMargin(scopeList(req, dbStore.orders, o => o.branchId), dbStore.products, dbStore.lots, from, to, groupBy));
+  });
+
+  /** Everything a printed delivery note / sales invoice needs (seller, buyer, lines, lots). */
+  app.get('/api/orders/:id/print', requirePerm('canViewOrders'), (req, res) => {
+    const o = dbStore.orders.find(x => x.id === req.params.id);
+    if (!o) return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
+    if (!canAccessBranch(req, o.branchId)) return res.status(403).json({ error: 'Đơn hàng thuộc chi nhánh khác' });
+    if (isRep(req) && o.salesRep !== actor(req) && o.createdBy !== actor(req)) return res.status(403).json({ error: 'Đây không phải đơn của bạn' });
+    const c = dbStore.customers.find(x => x.id === o.customerId);
+    const wh = warehouseList(dbStore.collections).find(w => w.id === (o.warehouseId || MAIN_WAREHOUSE));
+    const debt = hasPerm(req.authUser?.role, 'canViewReceivables') ? c?.outstandingDebt : undefined;
+    res.json({
+      order: o, seller: companyInfo(), warehouse: wh,
+      buyer: c ? { name: c.name, companyName: c.companyName, taxCode: c.taxCode, address: c.address, phone: c.phone, contactPerson: c.contactPerson, code: c.code } : undefined,
+      vatRates: Object.fromEntries(o.items.map(i => [i.productId, dbStore.products.find(p => p.id === i.productId)?.vatRate ?? 0])),
+      customerDebt: debt,
+    });
+  });
+
+  /** Issue the e-invoice (hoá đơn điện tử) for a confirmed order. */
+  app.post('/api/orders/:id/einvoice', requirePerm('canApproveOrders'), async (req, res) => {
+    const o = dbStore.orders.find(x => x.id === req.params.id);
+    if (!o) return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
+    if (!canAccessBranch(req, o.branchId)) return res.status(403).json({ error: 'Đơn hàng thuộc chi nhánh khác' });
+    if (!isRevenueOrder(o)) return res.status(400).json({ error: 'Chỉ xuất hoá đơn cho đơn đã xác nhận / đang giao / đã giao' });
+    if (o.einvoice && o.einvoice.mode === 'live') return res.status(409).json({ error: `Đơn đã có hoá đơn số ${o.einvoice.number}` });
+    const c = dbStore.customers.find(x => x.id === o.customerId);
+    const b = req.body || {};
+    const payload = buildInvoicePayload(o, c, dbStore.products, { name: str(b.buyerName, 200), taxCode: str(b.taxCode, 20), address: str(b.address, 300), email: str(b.email, 200) });
+    const r = await issueEInvoice(payload, actor(req));
+    if ('error' in r) return res.status(502).json({ error: r.error });
+    o.einvoice = r.invoice;
+    o.updatedAt = nowIso();
+    res.json({ success: true, order: o, invoice: r.invoice });
   });
 
   app.get('/api/commerce/kpi', requirePerm('canViewSales'), (req, res) => {

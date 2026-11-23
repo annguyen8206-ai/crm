@@ -29,8 +29,15 @@ const connectionString = process.env.DATABASE_URL;
 export const databaseConfigured = Boolean(connectionString);
 export const pool = connectionString ? new Pool({ connectionString, max: 10, ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : undefined }) : null;
 
-// How many previous snapshots to keep for recovery.
-const HISTORY_LIMIT = 50;
+// How many previous snapshots to keep for recovery, and how far apart. Writing a full
+// copy on EVERY save multiplied the write volume as the store grew; one copy per
+// interval still gives point-in-time recovery (the nightly pg_dump covers the rest).
+const HISTORY_LIMIT = Number(process.env.SNAPSHOT_HISTORY_LIMIT || 50);
+const HISTORY_INTERVAL_MS = Number(process.env.SNAPSHOT_HISTORY_MINUTES || 10) * 60_000;
+let lastHistoryAt = 0;
+/** Size of the store as last written — watched so growth is visible before it hurts. */
+export const storageStats = { lastSnapshotBytes: 0, lastPersistMs: 0, lastPersistAt: '', collections: {} as Record<string, number> };
+const SNAPSHOT_WARN_BYTES = Number(process.env.SNAPSHOT_WARN_MB || 50) * 1024 * 1024;
 
 // Optimistic-concurrency version of the row we last read/wrote. Every persist
 // does a compare-and-swap on this; a mismatch means another process (or a
@@ -143,7 +150,15 @@ export async function flushStore(): Promise<void> {
 
 async function doPersist(): Promise<void> {
   if (!pool) return;
-  const payload = JSON.stringify(createSnapshot());
+  const started = Date.now();
+  const snap = createSnapshot();
+  const payload = JSON.stringify(snap);
+  storageStats.lastSnapshotBytes = Buffer.byteLength(payload);
+  storageStats.collections = Object.fromEntries(Object.entries(snap).map(([k, v]) =>
+    [k, Array.isArray(v) ? v.length : v && typeof v === 'object' ? Object.keys(v).length : 0]));
+  if (storageStats.lastSnapshotBytes > SNAPSHOT_WARN_BYTES) {
+    console.warn(`[persist] snapshot is ${(storageStats.lastSnapshotBytes / 1048576).toFixed(1)} MB — consider archiving old stock moves / messages`);
+  }
   try {
     let res = await pool.query<{ version: string }>(
       `UPDATE vitcrm_store SET snapshot = $1::jsonb, version = version + 1, updated_at = NOW()
@@ -179,8 +194,12 @@ async function doPersist(): Promise<void> {
 
     if (res.rowCount) currentVersion = Number(res.rows[0].version) || currentVersion + 1;
 
-    // Best-effort history append; never let it break a persist.
-    try {
+    storageStats.lastPersistMs = Date.now() - started;
+    storageStats.lastPersistAt = new Date().toISOString();
+
+    // Best-effort history append (throttled); never let it break a persist.
+    if (Date.now() - lastHistoryAt >= HISTORY_INTERVAL_MS) try {
+      lastHistoryAt = Date.now();
       await pool.query(
         `INSERT INTO vitcrm_store_history (snapshot, version) VALUES ($1::jsonb, $2)`,
         [payload, currentVersion]

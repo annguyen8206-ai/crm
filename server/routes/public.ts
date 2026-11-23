@@ -1,6 +1,6 @@
 import type { Express } from 'express';
 import { dbStore } from '../store';
-import { checkDatabase, databaseConfigured, persistStore } from '../database';
+import { checkDatabase, databaseConfigured, persistStore, storageStats } from '../database';
 import { bus, emitChange } from '../events';
 import {
   authConfigured, authStatus, authTableReady, completeStaff2fa,
@@ -16,7 +16,7 @@ import { ingestIncoming } from '../messaging-core';
 import { completeZaloOAuth, zaloOAuthResultPage } from '../zalo-oauth';
 import { registerPublicOptOut } from './messaging-bulk';
 import { registerPublicFileDownload } from './files';
-import { recordOrderPayment } from './commerce';
+import { recordOrderPayment, adjustCredit } from './commerce';
 import { APP_NAME } from '../brand';
 import { isAdmin, hasPerm } from '../rbac';
 
@@ -62,6 +62,7 @@ export function registerPublicRoutes(app: Express): void {
       },
       geminiAiConfigured: !!process.env.GEMINI_API_KEY,
       storage: databaseConfigured ? 'postgresql-jsonb-snapshot' : 'in-memory-demo',
+      storageStats: { ...storageStats, lastSnapshotMB: Math.round((storageStats.lastSnapshotBytes / 1048576) * 10) / 10 },
       databaseConnection: database,
       authentication: { configured: authConfigured, missing: authStatus().missing, tableReady: authTable },
       integrations: integrationsStatus()
@@ -140,6 +141,8 @@ export function registerPublicRoutes(app: Express): void {
       if (order.payments.some(p => p.reference === reference)) continue; // provider retry
       const r = recordOrderPayment(order, txn.amount, 'Chuyển khoản', reference, 'Đối soát ngân hàng');
       if ('error' in r) { unmatched.push({ amount: txn.amount, description: txn.description, reason: r.error }); continue; }
+      // Transferred more than the order's balance: hold the rest as the customer's prepaid balance.
+      if (r.excess) adjustCredit(order.customerId, r.excess, 'Chuyển khoản thừa', `${order.code} · ${reference}`, 'Đối soát ngân hàng');
       reconciled.push({ orderCode: order.code, amount: r.applied, reference, ...(r.excess ? { overpaid: r.excess } : {}) });
       dbStore.addAuditLog('payment-webhook', 'Cổng thanh toán', 'System', 'AUTO_RECONCILE', 'Đơn hàng', `${order.code} ← ${r.applied}${r.excess ? ` (thừa ${r.excess})` : ''}`);
     }

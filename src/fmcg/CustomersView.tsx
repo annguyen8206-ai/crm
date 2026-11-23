@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Search, Phone, MapPin, Pencil, ShoppingCart, Gift } from 'lucide-react';
+import { Plus, Search, Phone, MapPin, Pencil, ShoppingCart, Gift, Wallet } from 'lucide-react';
 import { crm, type Customer } from './api';
 import {
   PageHeader, Card, Tabs, Input, Select, Button, Badge, TypeBadge, TierBadge, Loading, ErrorBox, Empty, Drawer, Stat,
-  Table, MobileList, Th, Td, Modal, Field, useLoad, useAction, vnd, shortVnd, fmtDate, fmtDateTime, B2B_CHANNELS, PRICE_TIER_LABELS,
+  Table, MobileList, Th, Td, Modal, Field, MoneyInput, useLoad, useAction, vnd, shortVnd, fmtDate, fmtDateTime, B2B_CHANNELS, PRICE_TIER_LABELS,
   ORDER_STATUS_TONE, PAYMENT_TONE, VISIT_TONE, SEGMENT_TONE, type ViewProps,
 } from './ui';
 import { CustomerFormModal } from './CustomerForm';
@@ -161,7 +161,8 @@ export function CustomersView({ notify, can, userName, refreshKey }: ViewProps) 
 function CustomerDrawer({ id, onClose, onEdit, onChanged, notify, can, userName, refreshKey }: ViewProps & {
   id: string; onClose: () => void; onEdit: (c: Customer) => void; onChanged: () => void;
 }) {
-  const [tab, setTab] = useState<'overview' | 'orders' | 'visits' | 'debt'>('overview');
+  const [tab, setTab] = useState<'overview' | 'orders' | 'visits' | 'debt' | 'ledger'>('overview');
+  const [creditOpen, setCreditOpen] = useState<'in' | 'out' | null>(null);
   const [orderOpen, setOrderOpen] = useState(false);
   const [redeemOpen, setRedeemOpen] = useState(false);
   const { data, error, reload } = useLoad(() => crm.customers.get(id), [id, refreshKey]);
@@ -216,6 +217,14 @@ function CustomerDrawer({ id, onClose, onEdit, onChanged, notify, can, userName,
             <Stat label="Phân khúc" value={<span className="text-base">{data.rfm ? <Badge tone={SEGMENT_TONE[data.rfm.segment]} className="text-xs">{data.rfm.segment}</Badge> : '—'}</span>} hint={data.rfm?.recencyDays != null ? `Mua cách đây ${data.rfm.recencyDays} ngày` : undefined} />
           </div>
 
+          {can('canViewReceivables') && ((c.creditBalance || 0) > 0 || can('canManageOrders')) && (
+            <div className="flex flex-wrap items-center gap-2 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 text-sm">
+              <Wallet className="w-4 h-4 text-emerald-700" /><span>Số dư trả trước: <b className="tabular-nums">{vnd(c.creditBalance || 0)}</b></span>
+              {can('canManageOrders') && <Button variant="ghost" className="!py-1 ml-auto" onClick={() => setCreditOpen('in')}>Nạp tiền trước</Button>}
+              {can('canApproveOrders') && (c.creditBalance || 0) > 0 && <Button variant="ghost" className="!py-1" onClick={() => setCreditOpen('out')}>Hoàn số dư</Button>}
+            </div>
+          )}
+
           {c.type === 'B2C' && can('canManageLoyalty') && (c.loyaltyPoints || 0) > 0 && (
             <Button variant="secondary" onClick={() => setRedeemOpen(true)}><Gift className="w-3.5 h-3.5" /> Đổi điểm ({(c.loyaltyPoints || 0).toLocaleString('vi-VN')} điểm)</Button>
           )}
@@ -225,7 +234,10 @@ function CustomerDrawer({ id, onClose, onEdit, onChanged, notify, can, userName,
             { id: 'orders', label: `Đơn hàng (${data.orders.length})` },
             ...(c.type === 'B2B' ? [{ id: 'visits' as const, label: `Viếng thăm (${data.visits.length})` }] : []),
             ...(c.type === 'B2B' && can('canViewReceivables') ? [{ id: 'debt' as const, label: `Công nợ (${data.receivables.length})` }] : []),
+            { id: 'ledger' as const, label: c.type === 'B2C' ? 'Sổ điểm & số dư' : 'Sổ số dư' },
           ]} />
+
+          {tab === 'ledger' && <LedgerTab customerId={c.id} b2c={c.type === 'B2C'} refreshKey={refreshKey} />}
 
           {tab === 'overview' && (
             <Card className="p-4">
@@ -309,10 +321,59 @@ function CustomerDrawer({ id, onClose, onEdit, onChanged, notify, can, userName,
 
           <OrderFormModal open={orderOpen} onClose={() => setOrderOpen(false)} initialCustomerId={c.id} userName={userName} notify={notify}
             onCreated={() => { void reload(); onChanged(); }} />
+          {creditOpen && <CreditModal mode={creditOpen} customer={c} notify={notify} onClose={() => setCreditOpen(null)} onDone={() => { setCreditOpen(null); void reload(); onChanged(); }} />}
           <RedeemModal open={redeemOpen} onClose={() => setRedeemOpen(false)} customer={c} notify={notify} onDone={() => { void reload(); onChanged(); }} />
         </>
       )}
     </Drawer>
+  );
+}
+
+function LedgerTab({ customerId, b2c, refreshKey }: { customerId: string; b2c: boolean; refreshKey: number }) {
+  const { data, error } = useLoad(() => crm.customers.ledgers(customerId), [customerId, refreshKey]);
+  if (error) return <ErrorBox error={error} />;
+  if (!data) return <Loading />;
+  const list = (rows: typeof data.credit, money: boolean) => rows.length === 0 ? <Empty text="Chưa có phát sinh" /> : (
+    <ul className="divide-y divide-slate-100">
+      {rows.map(r => (
+        <li key={r.id} className="px-4 py-2 flex justify-between gap-3 text-sm">
+          <div className="min-w-0"><div>{r.reason}{r.ref ? <span className="text-xs text-slate-400"> · {r.ref}</span> : null}</div><div className="text-xs text-slate-400">{fmtDateTime(r.at)} · {r.by}</div></div>
+          <div className="text-right shrink-0"><div className={`font-semibold tabular-nums ${r.delta < 0 ? 'text-rose-600' : 'text-emerald-700'}`}>{r.delta > 0 ? '+' : '−'}{money ? vnd(Math.abs(r.delta)) : Math.abs(r.delta).toLocaleString('vi-VN')}</div>{money && r.balanceAfter != null && <div className="text-xs text-slate-400">còn {vnd(r.balanceAfter)}</div>}</div>
+        </li>
+      ))}
+    </ul>
+  );
+  return (<>
+    {data.creditBalance !== undefined && <Card title="Số dư trả trước">{list(data.credit, true)}</Card>}
+    {b2c && <Card title="Điểm thưởng">{list(data.points, false)}</Card>}
+  </>);
+}
+
+function CreditModal({ mode, customer, notify, onClose, onDone }: { mode: 'in' | 'out'; customer: Customer; notify: (m: string) => void; onClose: () => void; onDone: () => void }) {
+  const [amount, setAmount] = useState(0);
+  const [method, setMethod] = useState('Tiền mặt');
+  const [reference, setReference] = useState('');
+  const [applyToDebt, setApplyToDebt] = useState(customer.outstandingDebt > 0);
+  const { busy, run } = useAction(notify);
+  const max = mode === 'out' ? customer.creditBalance || 0 : Infinity;
+  const save = async () => {
+    const r = await run(() => crm.customers.credit(customer.id, { amount: mode === 'in' ? amount : -amount, method, reference: reference || undefined, applyToDebt: mode === 'in' && applyToDebt }));
+    if (r) { notify(mode === 'in' ? `Đã nạp ${vnd(amount)}${r.applied?.allocations.length ? ` · cấn trừ ${r.applied.allocations.length} đơn` : ''}` : `Đã hoàn ${vnd(amount)} cho khách`); onDone(); }
+  };
+  return (
+    <Modal open onClose={onClose} title={` · ${customer.name}`}
+      footer={<><Button variant="secondary" onClick={onClose}>Huỷ</Button><Button disabled={busy || amount <= 0 || amount > max} onClick={save}>Xác nhận</Button></>}>
+      <div className="space-y-3">
+        <Field label="Số tiền" hint={mode === 'out' ? `Số dư hiện có ${vnd(max)}` : undefined}><MoneyInput value={amount} onChange={v => setAmount(Math.min(v, max))} /></Field>
+        <div className="grid sm:grid-cols-2 gap-3">
+          <Field label="Hình thức"><Select value={method} onChange={e => setMethod(e.target.value)}><option>Tiền mặt</option><option>Chuyển khoản</option></Select></Field>
+          <Field label="Số chứng từ / tham chiếu"><Input value={reference} onChange={e => setReference(e.target.value)} /></Field>
+        </div>
+        {mode === 'in' && customer.outstandingDebt > 0 && (
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={applyToDebt} onChange={e => setApplyToDebt(e.target.checked)} /> Cấn trừ ngay vào công nợ hiện tại ({vnd(customer.outstandingDebt)})</label>
+        )}
+      </div>
+    </Modal>
   );
 }
 

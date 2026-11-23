@@ -89,6 +89,8 @@ export interface CustomerRecord {
   totalOrders: number;
   totalRevenue: number;
   outstandingDebt: number;
+  /** Prepaid / overpaid money held for the customer (số dư trả trước), spendable on orders. */
+  creditBalance?: number;
   firstOrderDate?: string;
   lastOrderDate?: string;
 
@@ -114,6 +116,8 @@ export interface ProductRecord {
   stock?: number;            // derived: total of all lots (see server/inventory.ts)
   trackExpiry?: boolean;     // false = no expiry date on receipts (e.g. diffusers); default true
   expiryWarningDays?: number; // "cận date" threshold for this product; default EXPIRY_WARNING_DAYS
+  minStock?: number;         // reorder point: sellable stock at or below this → low-stock alert (default 10)
+  reorderQty?: number;       // suggested purchase quantity when below minStock
   status: ProductStatus;
   imageUrl?: string;
   description?: string;
@@ -136,6 +140,31 @@ export interface OrderItem {
   lineTotal: number;
   /** Free goods from a promotion — excluded from the rep-discount approval check. */
   isGift?: boolean;
+  /** Units already given back on partial returns (quantity is what the customer keeps). */
+  returnedQty?: number;
+}
+
+export interface OrderReturn {
+  id: string;
+  code: string;              // TH-261118-01
+  lines: Array<{ productId: string; sku: string; name: string; quantity: number; amount: number; isGift?: boolean }>;
+  amount: number;            // value credited back to the customer
+  reason?: string;
+  refundMethod?: string;
+  at: string;
+  by?: string;
+}
+
+/** E-invoice (hoá đơn điện tử) issued for an order. */
+export interface OrderEInvoice {
+  provider: string;
+  mode: 'live' | 'mock';
+  series?: string;           // ký hiệu
+  number?: string;           // số hoá đơn
+  lookupCode?: string;       // mã tra cứu
+  lookupUrl?: string;
+  issuedAt: string;
+  by?: string;
 }
 
 export interface OrderPayment {
@@ -181,8 +210,16 @@ export interface OrderRecord {
   cancelledReason?: string;
   visitId?: string;
   pointsEarned?: number;     // loyalty points credited (B2C, once delivered & paid)
-  /** Lots the goods were issued from (FEFO) — lot traceability. */
-  lotAllocations?: Array<{ productId: string; lotId: string; lotNo: string; expiryDate?: string; qty: number }>;
+  pointsRedeemed?: number;   // loyalty points spent on this order
+  pointsDiscount?: number;   // part of discountAmount paid with points
+  returns?: OrderReturn[];   // partial returns
+  einvoice?: OrderEInvoice;
+  /** Warehouse the goods ship from (default: the main warehouse). */
+  warehouseId?: string;
+  editedAt?: string;
+  editedBy?: string;
+  /** Lots the goods were issued from (FEFO) — lot traceability; unitCost = lot cost at issue. */
+  lotAllocations?: Array<{ productId: string; lotId: string; lotNo: string; expiryDate?: string; qty: number; unitCost?: number }>;
   notes?: string;
   createdBy?: string;
   createdAt: string;         // ISO

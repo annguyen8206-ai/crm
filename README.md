@@ -10,9 +10,10 @@ Express phục vụ cả API (`/api/*`) lẫn giao diện (Vite build).
 |---|---|
 | Tổng quan | Doanh thu B2B/B2C, top SKU/khách, công nợ theo tuổi nợ, cảnh báo |
 | Khách hàng | B2B (NPP, tạp hoá, siêu thị…) và B2C; hạn mức công nợ, bảng giá theo kênh, RFM |
-| Đơn hàng | Giá theo kênh, chiết khấu, CTKM, duyệt đơn vượt hạn mức/chiết khấu, thanh toán, VietQR |
+| Đơn hàng | Giá theo kênh, chiết khấu, CTKM, dùng điểm, duyệt đơn (hạn mức / chiết khấu / nợ quá hạn), sửa đơn chờ duyệt, trả hàng một phần, hoàn tiền / bù trừ / số dư trả trước, in phiếu giao hàng & hoá đơn, HĐĐT, VietQR |
 | Sản phẩm | Danh mục, giá theo từng kênh, chu kỳ mua lại |
-| Kho | Tồn theo **lô + hạn sử dụng**, xuất FEFO, phiếu nhập/xuất/kiểm kê, thẻ kho, truy vết lô |
+| Kho | Nhiều kho, tồn theo **lô + hạn sử dụng**, xuất FEFO, phiếu nhập/xuất/kiểm kê/chuyển kho, thẻ kho, truy vết lô, tồn tối thiểu, đơn đặt hàng NCC |
+| Báo cáo | Lãi gộp theo sản phẩm / khách / nhân viên / tháng (giá vốn theo lô thực xuất) |
 | Kinh doanh | Tuyến viếng thăm, check-in GPS, thu nợ tại điểm bán, KPI & chỉ tiêu |
 | Marketing / Loyalty | Phân khúc, chiến dịch ZNS/SMS, hạng hội viên, tích & đổi điểm, nhắc mua lại |
 | CSKH / Inbox | Ticket SLA, hộp thư đa kênh Zalo OA + Facebook Messenger |

@@ -9,6 +9,58 @@ import {
 import type { ActiveTab } from '../types';
 import { ExportButton } from './ExportButton';
 
+const GROUPS = [
+  { id: 'product', label: 'Theo sản phẩm' }, { id: 'customer', label: 'Theo khách hàng' },
+  { id: 'rep', label: 'Theo nhân viên' }, { id: 'month', label: 'Theo tháng' },
+] as const;
+
+/** Gross margin (lãi gộp): revenue net of VAT minus the cost of the lots actually shipped. */
+function MarginCard({ from, to, refreshKey }: { from: string; to: string; refreshKey: number }) {
+  const [groupBy, setGroupBy] = useState<(typeof GROUPS)[number]['id']>('product');
+  const { data, error } = useLoad(() => crm.margin({ from, to, groupBy }), [from, to, groupBy, refreshKey]);
+  const t = data?.totals;
+  return (
+    <Card title="Lãi gộp" className="lg:col-span-2" actions={
+      <Select value={groupBy} onChange={e => setGroupBy(e.target.value as typeof groupBy)} className="!w-44 !py-1.5 text-xs" aria-label="Nhóm theo">
+        {GROUPS.map(g => <option key={g.id} value={g.id}>{g.label}</option>)}
+      </Select>
+    }>
+      {error ? <div className="px-4 pb-4"><ErrorBox error={error} /></div> : !data ? <Loading /> : (
+        <div className="px-4 pb-4 space-y-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <Stat label="Doanh thu (chưa VAT)" value={shortVnd(t!.revenueExVat)} hint={`Gồm VAT ${shortVnd(t!.revenue)}`} />
+            <Stat label="Giá vốn hàng bán" value={shortVnd(t!.cogs)} />
+            <Stat label="Lãi gộp" value={shortVnd(t!.grossProfit)} tone={t!.grossProfit < 0 ? 'red' : 'green'} />
+            <Stat label="Biên lãi gộp" value={t!.marginPct == null ? '—' : `${t!.marginPct}%`} />
+          </div>
+          {t!.missingCost > 0 && <p className="text-xs text-amber-700">{t!.missingCost.toLocaleString('vi-VN')} đơn vị chưa có giá vốn (tính bằng 0) — nhập giá vốn ở phiếu nhập kho hoặc sản phẩm.</p>}
+          {data.rows.length === 0 ? <Empty /> : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[560px] text-sm">
+                <thead className="text-[11px] uppercase text-slate-500 border-b border-slate-100">
+                  <tr><th className="text-left py-2">{GROUPS.find(g => g.id === groupBy)!.label.replace('Theo ', '')}</th><th className="text-right">SL</th><th className="text-right">Doanh thu</th><th className="text-right">Giá vốn</th><th className="text-right">Lãi gộp</th><th className="text-right">Biên</th></tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {data.rows.slice(0, 15).map(r => (
+                    <tr key={r.key}>
+                      <td className="py-2 pr-2"><div className="font-semibold truncate max-w-64">{r.label}</div>{r.sub && <div className="text-[11px] text-slate-400">{r.sub}</div>}</td>
+                      <td className="text-right tabular-nums">{r.quantity.toLocaleString('vi-VN')}</td>
+                      <td className="text-right tabular-nums">{shortVnd(r.revenueExVat)}</td>
+                      <td className="text-right tabular-nums">{shortVnd(r.cogs)}</td>
+                      <td className={`text-right tabular-nums font-semibold ${r.grossProfit < 0 ? 'text-rose-600' : ''}`}>{shortVnd(r.grossProfit)}</td>
+                      <td className={`text-right tabular-nums ${r.marginPct != null && r.marginPct < 15 ? 'text-amber-700 font-semibold' : ''}`}>{r.marginPct == null ? '—' : `${r.marginPct}%`}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 const RANGES = [
   { id: '7', label: '7 ngày qua', days: 6 },
   { id: '30', label: '30 ngày qua', days: 29 },
@@ -147,6 +199,8 @@ export function DashboardView({ notify, can, refreshKey, onNavigate }: ViewProps
             })}
           </div>
         </Card>
+
+        {can('canViewFinancialBI') && <MarginCard from={from} to={to} refreshKey={refreshKey} />}
 
         <Card title="Trạng thái đơn trong kỳ">
           <div className="px-4 pb-4 flex flex-wrap gap-2">

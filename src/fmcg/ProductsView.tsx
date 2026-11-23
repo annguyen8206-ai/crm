@@ -180,6 +180,8 @@ function ProductFormModal({ open, editing, categories, onClose, onSaved, notify 
             ? <Field label="Tồn kho" hint="Thay đổi qua Kho hàng (nhập / xuất / kiểm kê)"><Input value={(d.stock ?? 0).toLocaleString('vi-VN')} disabled /></Field>
             : <Field label="Tồn đầu kỳ" hint="Ghi thành lô TON-DAU; nhập theo lô & HSD ở mục Kho hàng"><Input type="number" min={0} value={d.stock ?? ''} onChange={e => set('stock', e.target.value === '' ? undefined : Number(e.target.value))} /></Field>}
           <Field label="Chu kỳ mua lại (ngày)" hint="Dùng để nhắc khách B2C mua lại"><Input type="number" min={0} value={d.repurchaseCycleDays ?? ''} onChange={e => set('repurchaseCycleDays', Number(e.target.value) || undefined)} /></Field>
+          <Field label="Tồn tối thiểu" hint="Còn bán được ≤ mức này → cảnh báo & gợi ý đặt hàng (mặc định 10)"><Input type="number" min={0} value={d.minStock ?? ''} placeholder="10" onChange={e => set('minStock', e.target.value === '' ? undefined : Math.max(0, Number(e.target.value) || 0))} /></Field>
+          <Field label="Số lượng đặt mỗi lần" hint="Để trống = đủ lên gấp đôi mức tối thiểu"><Input type="number" min={0} value={d.reorderQty ?? ''} onChange={e => set('reorderQty', Number(e.target.value) || undefined)} /></Field>
         </div>
         <div className="grid sm:grid-cols-2 gap-3 items-end">
           <label className="flex items-center gap-2 text-sm py-2">

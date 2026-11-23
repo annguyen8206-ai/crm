@@ -189,7 +189,9 @@ describe('refunds, scoping and cost', () => {
     })).body.order;
     const open = (await request(app).post('/api/orders').set(as('admin')).send({ customerId: c.id, items: [{ productId: p.id, quantity: 1 }] })).body.order;
     const r = await request(app).post(`/api/orders/${paid.id}/status`).set(as('admin')).send({ status: 'Đã huỷ', reason: 'Sai đơn', refundMethod: 'Bù trừ công nợ' });
-    expect(r.body.refund).toMatchObject({ amount: 600_000, refunded: 300_000 });
+    // Leftover after offsetting the other order is kept as prepaid balance.
+    expect(r.body.refund).toMatchObject({ amount: 600_000, refunded: 0, credited: 300_000 });
+    expect(dbStore.customers[0].creditBalance).toBe(300_000);
     expect(dbStore.orders.find(x => x.id === open.id)).toMatchObject({ paidAmount: 300_000, paymentStatus: 'Đã thanh toán' });
     expect(dbStore.customers[0].outstandingDebt).toBe(0);
   });

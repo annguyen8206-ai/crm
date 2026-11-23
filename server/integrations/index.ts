@@ -6,6 +6,7 @@ import { voipStatus } from './voip';
 import { paymentsStatus } from './payments';
 import { otpStatus } from './otp';
 import { messagingStatus } from './messaging';
+import { einvoiceStatus } from './einvoice';
 
 export * from './types';
 export * from './email';
@@ -15,6 +16,7 @@ export * from './voip';
 export * from './payments';
 export * from './otp';
 export * from './messaging';
+export * from './einvoice';
 
 export function aiStatus(): IntegrationStatus {
   const enabled = process.env.AI_ENABLED === 'true';
@@ -29,7 +31,7 @@ export function aiStatus(): IntegrationStatus {
 }
 
 export function integrationsStatus(): IntegrationStatus[] {
-  return [aiStatus(), emailStatus(), znsStatus(), smsStatus(), voipStatus(), paymentsStatus(), otpStatus(), messagingStatus()];
+  return [aiStatus(), emailStatus(), znsStatus(), smsStatus(), voipStatus(), paymentsStatus(), otpStatus(), messagingStatus(), einvoiceStatus()];
 }
 
 export interface IntegrationTestResult { ok: boolean; provider: string; message: string }
@@ -60,7 +62,7 @@ export async function testIntegration(provider: string): Promise<IntegrationTest
 
   // sms / voip / payments / messaging: no safe live probe → report config completeness.
   const byName: Record<string, IntegrationStatus | undefined> = {
-    sms: smsStatus(), voip: voipStatus(), payments: paymentsStatus(), messaging: messagingStatus(),
+    sms: smsStatus(), voip: voipStatus(), payments: paymentsStatus(), messaging: messagingStatus(), einvoice: einvoiceStatus(),
   };
   const st = byName[p];
   if (st) {

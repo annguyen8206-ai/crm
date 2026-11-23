@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2, AlertTriangle, Search } from 'lucide-react';
-import { crm, type Customer, type Product, type Order, type PromotionOffer } from './api';
+import { crm, type Customer, type Product, type Order, type PromotionOffer, type Warehouse } from './api';
 import {
   Modal, Field, Input, Select, Textarea, MoneyInput, Button, Badge, TypeBadge,
   vnd, PRICE_TIER_LABELS, ORDER_CHANNELS, PAYMENT_METHODS, useAction,
@@ -9,15 +9,21 @@ import {
 interface Line { productId: string; quantity: number; discountPercent: number }
 
 const DISCOUNT_LIMIT = 10; // mirrors DISCOUNT_APPROVAL_PERCENT default on the server
+const POINT_VALUE = 100;   // mirrors LOYALTY_POINT_VALUE default on the server (đ per point)
 
 export function OrderFormModal({
-  open, onClose, onCreated, notify, initialCustomerId, visitId, userName,
+  open, onClose, onCreated, notify, initialCustomerId, visitId, userName, editOrder,
 }: {
   open: boolean; onClose: () => void; onCreated: (o: Order) => void; notify: (m: string) => void;
   initialCustomerId?: string; visitId?: string; userName: string;
+  /** Edit this pending order instead of creating a new one. */
+  editOrder?: Order;
 }) {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [warehouseId, setWarehouseId] = useState('');
+  const [redeemPoints, setRedeemPoints] = useState(0);
   const [customerId, setCustomerId] = useState(initialCustomerId || '');
   const [customerQuery, setCustomerQuery] = useState('');
   const [lines, setLines] = useState<Line[]>([]);
@@ -35,16 +41,28 @@ export function OrderFormModal({
 
   useEffect(() => {
     if (!open) return;
-    setCustomerId(initialCustomerId || '');
-    setLines([]); setDiscountAmount(0); setShippingFee(0); setNotes(''); setPayNow(0); setCustomerQuery(''); setExpectedDeliveryDate('');
-    setOffers([]); setPromoChoice('');
-    Promise.all([crm.customers.list({ status: 'Đang hoạt động' }), crm.products.list({ status: 'Đang bán' })])
-      .then(([c, p]) => { setCustomers(c.customers); setProducts(p.products); })
-      .catch(e => notify(e.message));
-  }, [open, initialCustomerId, notify]);
+    const e = editOrder;
+    setCustomerId(e?.customerId || initialCustomerId || '');
+    setLines(e ? e.items.filter(i => !i.isGift).map(i => ({ productId: i.productId, quantity: i.quantity, discountPercent: i.discountPercent })) : []);
+    setDiscountAmount(e ? Math.max(0, e.discountAmount - (e.promotionDiscount || 0) - (e.pointsDiscount || 0)) : 0);
+    setShippingFee(e?.shippingFee || 0); setNotes(e?.notes || ''); setPayNow(0); setCustomerQuery('');
+    setExpectedDeliveryDate(e?.expectedDeliveryDate || '');
+    setOffers([]); setPromoChoice(e ? e.promotionCode || 'NONE' : '');
+    setRedeemPoints(e?.pointsRedeemed || 0); setWarehouseId(e?.warehouseId || '');
+    Promise.all([crm.customers.list({ status: 'Đang hoạt động' }), crm.products.list({ status: 'Đang bán' }), crm.inventory.warehouses().catch(() => ({ warehouses: [] as Warehouse[] }))])
+      .then(([c, p, w]) => { setCustomers(c.customers); setProducts(p.products); setWarehouses(w.warehouses.filter(x => x.active !== false)); })
+      .catch(err => notify(err.message));
+  }, [open, initialCustomerId, notify, editOrder?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const customer = customers.find(c => c.id === customerId);
-  useEffect(() => { if (customer) setChannel(customer.type === 'B2B' ? 'Sales thị trường' : 'Zalo'); }, [customer?.id]);
+  useEffect(() => {
+    if (!customer) return;
+    if (editOrder) setChannel(String(editOrder.channel));
+    else setChannel(customer.type === 'B2B' ? 'Sales thị trường' : 'Zalo');
+  }, [customer?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Points held by the order being edited are available again while editing it.
+  const pointsAvailable = (customer?.loyaltyPoints || 0) + (editOrder?.pointsRedeemed || 0);
+  const creditAvailable = customer?.creditBalance || 0;
 
   const priceOf = (p: Product) => (customer && p.prices[customer.priceTier]) || p.prices.LE || 0;
   const priced = lines.map(l => {
@@ -66,9 +84,13 @@ export function OrderFormModal({
   const promo = promoChoice === 'NONE' ? undefined
     : offers.find(o => o.code === promoChoice) || (promoChoice === '' ? offers[0] : undefined);
   const promoDiscount = promo?.discount || 0;
+  // Points as money off: capped by balance and by what is left after other discounts.
+  const pointsUsable = Math.min(redeemPoints, pointsAvailable, Math.floor(Math.max(0, subtotal - discountAmount - promoDiscount) / POINT_VALUE));
+  const pointsDiscount = pointsUsable * POINT_VALUE;
 
-  const total = Math.max(0, subtotal - Math.min(discountAmount + promoDiscount, subtotal)) + shippingFee;
-  const unpaid = Math.max(0, total - payNow);
+  const total = Math.max(0, subtotal - Math.min(discountAmount + promoDiscount + pointsDiscount, subtotal)) + shippingFee;
+  const paidBefore = editOrder?.paidAmount || 0;
+  const unpaid = Math.max(0, total - payNow - paidBefore);
 
   const warnings: string[] = [];
   if (customer?.type === 'B2B' && (customer.creditLimit || 0) > 0 && unpaid > 0 && customer.outstandingDebt + unpaid > (customer.creditLimit || 0)) {
@@ -94,14 +116,28 @@ export function OrderFormModal({
   const submit = async () => {
     if (!customer) return notify('Chọn khách hàng');
     if (!lines.length) return notify('Thêm ít nhất 1 sản phẩm');
-    const r = await run(() => crm.orders.create({
-      customerId: customer.id,
+    const input = {
       items: lines.map(l => ({ productId: l.productId, quantity: l.quantity, discountPercent: l.discountPercent })),
-      discountAmount, shippingFee, channel, notes: notes || undefined, visitId,
+      discountAmount, shippingFee, channel, notes: notes || undefined,
       expectedDeliveryDate: expectedDeliveryDate || undefined,
       promotionCode: promo?.code,
-      // Re-clamp: the total may have dropped after "pay now" was typed.
-      payment: Math.min(payNow, total) > 0 ? { amount: Math.min(payNow, total), method: payMethod } : undefined,
+      redeemPoints: pointsUsable || undefined,
+      warehouseId: warehouseId || undefined,
+    };
+    if (editOrder) {
+      const r = await run(() => crm.orders.update(editOrder.id, input));
+      if (r) {
+        notify(r.needsApproval ? `Đã sửa đơn ${r.order.code} — vẫn chờ duyệt` : `Đã sửa đơn ${r.order.code} — đơn đã được xác nhận`);
+        onCreated(r.order);
+        onClose();
+      }
+      return;
+    }
+    // Re-clamp: the total may have dropped after "pay now" was typed.
+    const payAmount = Math.min(payNow, total, payMethod === 'Số dư khách hàng' ? creditAvailable : Infinity);
+    const r = await run(() => crm.orders.create({
+      ...input, customerId: customer.id, visitId,
+      payment: payAmount > 0 ? { amount: payAmount, method: payMethod } : undefined,
     }));
     if (r) {
       notify(r.needsApproval ? `Đã tạo đơn ${r.order.code} — đang chờ quản lý duyệt` : `Đã tạo đơn ${r.order.code}`);
@@ -115,12 +151,12 @@ export function OrderFormModal({
       open={open}
       onClose={onClose}
       wide
-      title="Tạo đơn hàng"
+      title={editOrder ? `Sửa đơn ${editOrder.code}` : 'Tạo đơn hàng'}
       footer={
         <>
           <div className="mr-auto text-sm self-center">Tổng: <b className="text-lg tabular-nums">{vnd(total)}</b></div>
           <Button variant="secondary" onClick={onClose}>Huỷ</Button>
-          <Button onClick={submit} disabled={busy || !customer || !lines.length}>{warnings.length ? 'Gửi duyệt' : 'Tạo đơn'}</Button>
+          <Button onClick={submit} disabled={busy || !customer || !lines.length}>{editOrder ? 'Lưu thay đổi' : warnings.length ? 'Gửi duyệt' : 'Tạo đơn'}</Button>
         </>
       }
     >
@@ -153,7 +189,9 @@ export function OrderFormModal({
             {customer.type === 'B2B' && (
               <span className="text-xs text-slate-500">Công nợ {vnd(customer.outstandingDebt)}{customer.creditLimit ? ` / hạn mức ${vnd(customer.creditLimit)}` : ''}</span>
             )}
-            {!initialCustomerId && <button onClick={() => setCustomerId('')} className="ml-auto text-xs font-bold text-blue-600 cursor-pointer">Đổi khách</button>}
+            {creditAvailable > 0 && <Badge tone="green">Số dư trả trước {vnd(creditAvailable)}</Badge>}
+            {customer.type === 'B2C' && pointsAvailable > 0 && <Badge tone="amber">{pointsAvailable.toLocaleString('vi-VN')} điểm</Badge>}
+            {!initialCustomerId && !editOrder && <button onClick={() => setCustomerId('')} className="ml-auto text-xs font-bold text-blue-600 cursor-pointer">Đổi khách</button>}
           </div>
         )}
 
@@ -246,10 +284,29 @@ export function OrderFormModal({
               <Field label="Chiết khấu đơn (đ)"><MoneyInput value={discountAmount} onChange={setDiscountAmount} /></Field>
               <Field label="Phí giao hàng (đ)"><MoneyInput value={shippingFee} onChange={setShippingFee} /></Field>
               <Field label="Kênh bán"><Select value={channel} onChange={e => setChannel(e.target.value)}>{ORDER_CHANNELS.map(c => <option key={c}>{c}</option>)}</Select></Field>
-              <Field label="Thanh toán ngay (đ)" hint={customer.type === 'B2B' ? `Còn lại ghi công nợ ${customer.paymentTermDays || 0} ngày` : 'COD / chuyển khoản trước'}>
-                <MoneyInput value={payNow} onChange={v => setPayNow(Math.min(v, total))} />
-              </Field>
-              <Field label="Hình thức"><Select value={payMethod} onChange={e => setPayMethod(e.target.value)}>{PAYMENT_METHODS.map(m => <option key={m}>{m}</option>)}</Select></Field>
+              {!editOrder && <>
+                <Field label="Thanh toán ngay (đ)" hint={payMethod === 'Số dư khách hàng' ? `Số dư hiện có ${vnd(creditAvailable)}` : customer.type === 'B2B' ? `Còn lại ghi công nợ ${customer.paymentTermDays || 0} ngày` : 'COD / chuyển khoản trước'}>
+                  <MoneyInput value={payNow} onChange={v => setPayNow(Math.min(v, total, payMethod === 'Số dư khách hàng' ? creditAvailable : Infinity))} />
+                </Field>
+                <Field label="Hình thức">
+                  <Select value={payMethod} onChange={e => { setPayMethod(e.target.value); if (e.target.value === 'Số dư khách hàng') setPayNow(Math.min(total, creditAvailable)); }}>
+                    {PAYMENT_METHODS.filter(m => m !== 'Số dư khách hàng' || creditAvailable > 0).map(m => <option key={m}>{m}</option>)}
+                  </Select>
+                </Field>
+              </>}
+              {customer.type === 'B2C' && pointsAvailable > 0 && (
+                <Field label={`Dùng điểm (còn ${pointsAvailable.toLocaleString('vi-VN')})`} hint={pointsUsable ? `Giảm ${vnd(pointsDiscount)} · 1 điểm = ${vnd(POINT_VALUE)}` : `1 điểm = ${vnd(POINT_VALUE)}`}>
+                  <Input type="number" inputMode="numeric" min={0} max={pointsAvailable} value={redeemPoints || ''} onChange={e => setRedeemPoints(Math.max(0, Math.min(pointsAvailable, Math.round(Number(e.target.value) || 0))))} />
+                </Field>
+              )}
+              {warehouses.length > 1 && (
+                <Field label="Xuất từ kho" hint="Để trống = kho của chi nhánh khách hàng">
+                  <Select value={warehouseId} onChange={e => setWarehouseId(e.target.value)}>
+                    <option value="">Tự động</option>
+                    {warehouses.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+                  </Select>
+                </Field>
+              )}
               <Field label="Ngày giao dự kiến"><Input type="date" value={expectedDeliveryDate} onChange={e => setExpectedDeliveryDate(e.target.value)} /></Field>
             </div>
             <Field label="Ghi chú"><Textarea rows={2} value={notes} onChange={e => setNotes(e.target.value)} placeholder={`Người lập: ${userName}`} /></Field>
@@ -258,8 +315,10 @@ export function OrderFormModal({
               <span className="text-slate-500">Tạm tính</span><span className="text-right tabular-nums">{vnd(subtotal)}</span>
               {promoDiscount > 0 && <><span className="text-emerald-700">KM {promo?.code}</span><span className="text-right tabular-nums text-emerald-700">-{vnd(Math.min(promoDiscount, subtotal))}</span></>}
               <span className="text-slate-500">Chiết khấu</span><span className="text-right tabular-nums">-{vnd(Math.min(discountAmount, Math.max(0, subtotal - promoDiscount)))}</span>
+              {pointsDiscount > 0 && <><span className="text-amber-700">Dùng {pointsUsable} điểm</span><span className="text-right tabular-nums text-amber-700">-{vnd(pointsDiscount)}</span></>}
               <span className="text-slate-500">Phí giao</span><span className="text-right tabular-nums">{vnd(shippingFee)}</span>
               <span className="font-bold">Tổng cộng</span><span className="text-right tabular-nums font-bold">{vnd(total)}</span>
+              {paidBefore > 0 && <><span className="text-slate-500">Đã thu</span><span className="text-right tabular-nums">{vnd(paidBefore)}</span></>}
               <span className="text-slate-500">Ghi công nợ</span><span className="text-right tabular-nums">{vnd(unpaid)}</span>
             </div>
 

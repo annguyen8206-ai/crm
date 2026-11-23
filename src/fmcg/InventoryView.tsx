@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { PackagePlus, PackageMinus, ClipboardCheck, Plus, Trash2, Search, Route } from 'lucide-react';
-import { crm, type LotView, type StockRow, type InventoryVoucher, type Product, type ExpiryStatus } from './api';
+import { PackagePlus, PackageMinus, ClipboardCheck, Plus, Trash2, Search, Route, ArrowLeftRight } from 'lucide-react';
+import { crm, type LotView, type StockRow, type InventoryVoucher, type Product, type ExpiryStatus, type Warehouse } from './api';
 import {
   PageHeader, Card, Tabs, Stat, Table, MobileList, Th, Td, Badge, Button, Modal, Drawer, Field, Input, Select, Textarea,
   Loading, ErrorBox, Empty, useLoad, useAction, vnd, shortVnd, fmtDate, fmtDateTime, today, type ViewProps, type Tone,
 } from './ui';
 import { ExportButton } from './ExportButton';
+import { PurchasePanel, WarehousesPanel, TransferModal } from './InventoryExtra';
 
 const EXPIRY_TONE: Record<ExpiryStatus, Tone> = { 'Hết hạn': 'red', 'Cận date': 'amber', 'Còn hạn': 'green', 'Không hạn': 'slate' };
 const MOVE_IN = (q: number) => q > 0;
@@ -16,8 +17,8 @@ function ExpiryBadge({ lot }: { lot: Pick<LotView, 'status' | 'daysLeft'> }) {
   return <Badge tone={EXPIRY_TONE[lot.status]}>{text}</Badge>;
 }
 
-type Section = 'stock' | 'expiry' | 'vouchers' | 'card';
-type Dialog = { kind: 'receipt' } | { kind: 'issue'; preset?: { reason: string; lot: LotView } } | { kind: 'count'; productId?: string } | null;
+type Section = 'stock' | 'expiry' | 'vouchers' | 'card' | 'purchase' | 'warehouses';
+type Dialog = { kind: 'transfer' } | { kind: 'receipt' } | { kind: 'issue'; preset?: { reason: string; lot: LotView } } | { kind: 'count'; productId?: string } | null;
 
 export function InventoryView(props: ViewProps) {
   const { notify, can, refreshKey } = props;
@@ -29,6 +30,10 @@ export function InventoryView(props: ViewProps) {
   const key = refreshKey + bump;
   const manage = can('canManageInventory');
   const done = () => { setDialog(null); setBump(b => b + 1); };
+  const whQ = useLoad(() => crm.inventory.warehouses(), [key]);
+  const warehouses: Warehouse[] = whQ.data?.warehouses || [];
+  const multi = warehouses.length > 1;
+  const [wh, setWh] = useState('');
 
   return (
     <div className="space-y-4">
@@ -39,40 +44,51 @@ export function InventoryView(props: ViewProps) {
             <Button onClick={() => setDialog({ kind: 'receipt' })}><PackagePlus className="w-4 h-4" /> Nhập kho</Button>
             <Button variant="secondary" onClick={() => setDialog({ kind: 'issue' })}><PackageMinus className="w-4 h-4" /> Xuất kho</Button>
             <Button variant="secondary" onClick={() => setDialog({ kind: 'count' })}><ClipboardCheck className="w-4 h-4" /> Kiểm kê</Button>
+            {multi && <Button variant="secondary" onClick={() => setDialog({ kind: 'transfer' })}><ArrowLeftRight className="w-4 h-4" /> Chuyển kho</Button>}
           </>}
         </>} />
       <Tabs<Section> value={section} onChange={setSection} items={[
         { id: 'stock', label: 'Tồn kho' }, { id: 'expiry', label: 'Hạn sử dụng' }, { id: 'vouchers', label: 'Phiếu nhập / xuất' }, { id: 'card', label: 'Thẻ kho' },
+        { id: 'purchase', label: 'Đặt hàng NCC' }, { id: 'warehouses', label: `Kho (${warehouses.length || 1})` },
       ]} />
-      {section === 'stock' && <StockPanel refreshKey={key} onOpen={setProductId} />}
-      {section === 'expiry' && <ExpiryPanel refreshKey={key} manage={manage} onTrace={setTraceLot} onWriteOff={lot => setDialog({ kind: 'issue', preset: { reason: 'Xuất huỷ', lot } })} />}
+      {multi && ['stock', 'expiry', 'card'].includes(section) && (
+        <Select value={wh} onChange={e => setWh(e.target.value)} className="sm:w-72" aria-label="Lọc theo kho">
+          <option value="">Tất cả kho</option>{warehouses.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+        </Select>
+      )}
+      {section === 'stock' && <StockPanel refreshKey={key} wh={wh} onOpen={setProductId} />}
+      {section === 'expiry' && <ExpiryPanel refreshKey={key} wh={wh} whName={multi ? (id => warehouses.find(w => w.id === (id || 'MAIN'))?.name) : undefined} manage={manage} onTrace={setTraceLot} onWriteOff={lot => setDialog({ kind: 'issue', preset: { reason: 'Xuất huỷ', lot } })} />}
       {section === 'vouchers' && <VouchersPanel refreshKey={key} />}
-      {section === 'card' && <CardPanel refreshKey={key} />}
+      {section === 'card' && <CardPanel refreshKey={key} wh={wh} />}
+      {section === 'purchase' && <PurchasePanel refreshKey={key} manage={manage} warehouses={warehouses} notify={notify} onChanged={() => setBump(b => b + 1)} />}
+      {section === 'warehouses' && <WarehousesPanel warehouses={warehouses} admin={can('canAdminister')} notify={notify} onChanged={() => setBump(b => b + 1)} />}
 
       {productId && <ProductStockDrawer productId={productId} refreshKey={key} onClose={() => setProductId(null)} onTrace={setTraceLot}
         onCount={manage ? () => { setDialog({ kind: 'count', productId }); setProductId(null); } : undefined} />}
       {traceLot && <TraceModal lotId={traceLot} onClose={() => setTraceLot(null)} />}
-      {dialog?.kind === 'receipt' && <ReceiptModal notify={notify} onClose={() => setDialog(null)} onDone={done} />}
-      {dialog?.kind === 'issue' && <IssueModal notify={notify} preset={dialog.preset} onClose={() => setDialog(null)} onDone={done} />}
+      {dialog?.kind === 'transfer' && <TransferModal warehouses={warehouses} from={wh} notify={notify} onClose={() => setDialog(null)} onDone={done} />}
+      {dialog?.kind === 'receipt' && <ReceiptModal warehouses={warehouses} defaultWh={wh} notify={notify} onClose={() => setDialog(null)} onDone={done} />}
+      {dialog?.kind === 'issue' && <IssueModal wh={wh} notify={notify} preset={dialog.preset} onClose={() => setDialog(null)} onDone={done} />}
       {dialog?.kind === 'count' && <CountModal notify={notify} productId={dialog.productId} onClose={() => setDialog(null)} onDone={done} />}
     </div>
   );
 }
 
 // ================================================================ stock
-function StockPanel({ refreshKey, onOpen }: { refreshKey: number; onOpen: (id: string) => void }) {
-  const { data, error, loading, reload } = useLoad(() => crm.inventory.summary(), [refreshKey]);
+function StockPanel({ refreshKey, wh, onOpen }: { refreshKey: number; wh: string; onOpen: (id: string) => void }) {
+  const { data, error, loading, reload } = useLoad(() => crm.inventory.summary(wh || undefined), [refreshKey, wh]);
   const [q, setQ] = useState('');
   if (error) return <ErrorBox error={error} onRetry={reload} />;
   if (loading && !data) return <Loading />;
   const t = data!.totals;
+  const low = (r: StockRow) => r.status === 'Đang bán' && r.sellable <= (r.minStock ?? 10);
   const rows = data!.rows.filter(r => r.status !== 'Ngừng bán' || r.total > 0)
     .filter(r => !q || `${r.sku} ${r.name}`.toLowerCase().includes(q.toLowerCase()));
   return (
     <>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <Stat label="Tổng tồn kho" value={t.units.toLocaleString('vi-VN')} hint={`Giá trị vốn ${shortVnd(t.value)}`} />
-        <Stat label="Sản phẩm sắp hết" value={data!.rows.filter(r => r.status === 'Đang bán' && r.sellable <= 10).length} tone={data!.rows.some(r => r.status === 'Đang bán' && r.sellable <= 10) ? 'amber' : undefined} hint="Còn bán được ≤ 10" />
+        <Stat label="Sản phẩm sắp hết" value={data!.rows.filter(low).length} tone={data!.rows.some(low) ? 'amber' : undefined} hint="Còn bán được ≤ mức tồn tối thiểu" />
         <Stat label="Lô cận date" value={t.nearExpiryLots} tone={t.nearExpiryLots ? 'amber' : undefined} />
         <Stat label="Lô hết hạn còn trong kho" value={t.expiredLots} tone={t.expiredLots ? 'red' : 'green'} hint={t.expiredUnits ? `${t.expiredUnits} đơn vị — cần xuất huỷ` : 'Không có'} />
       </div>
@@ -97,7 +113,7 @@ function StockPanel({ refreshKey, onOpen }: { refreshKey: number; onOpen: (id: s
                 <tr key={r.productId} onClick={() => onOpen(r.productId)} className="hover:bg-slate-50 cursor-pointer">
                   <Td><div className="font-semibold text-slate-900">{r.name}</div><div className="text-xs text-slate-400">{r.sku} · {r.unit}</div></Td>
                   <Td className="text-right tabular-nums font-semibold">{r.total.toLocaleString('vi-VN')}</Td>
-                  <Td className={`text-right tabular-nums ${r.status === 'Đang bán' && r.sellable <= 10 ? 'text-rose-600 font-bold' : ''}`}>{r.sellable.toLocaleString('vi-VN')}</Td>
+                  <Td className={`text-right tabular-nums ${low(r) ? 'text-rose-600 font-bold' : ''}`}>{r.sellable.toLocaleString('vi-VN')}</Td>
                   <Td className="text-right tabular-nums">{r.nearExpiry ? <span className="text-amber-700 font-semibold">{r.nearExpiry}</span> : '—'}</Td>
                   <Td className="text-right tabular-nums">{r.expired ? <span className="text-rose-600 font-bold">{r.expired}</span> : '—'}</Td>
                   <Td className="text-xs">{r.trackExpiry ? (r.nextExpiry ? fmtDate(r.nextExpiry) : '—') : 'Không theo dõi HSD'}</Td>
@@ -112,12 +128,12 @@ function StockPanel({ refreshKey, onOpen }: { refreshKey: number; onOpen: (id: s
   );
 }
 
-function LotsList({ lots, onTrace, action }: { lots: LotView[]; onTrace: (id: string) => void; action?: (l: LotView) => React.ReactNode }) {
+function LotsList({ lots, onTrace, action, whName }: { lots: LotView[]; onTrace: (id: string) => void; action?: (l: LotView) => React.ReactNode; whName?: (id?: string) => string | undefined }) {
   if (!lots.length) return <Empty text="Không có lô hàng" />;
   return (<>
     <MobileList rows={lots} keyOf={l => l.id} render={l => (
       <div className="space-y-1.5">
-        <div className="flex justify-between gap-3"><div className="min-w-0"><div className="font-semibold">{l.name}</div><div className="text-xs text-slate-500">Lô <b>{l.lotNo}</b> · HSD {l.expiryDate ? fmtDate(l.expiryDate) : '—'}</div></div>
+        <div className="flex justify-between gap-3"><div className="min-w-0"><div className="font-semibold">{l.name}</div><div className="text-xs text-slate-500">Lô <b>{l.lotNo}</b> · HSD {l.expiryDate ? fmtDate(l.expiryDate) : '—'}{whName ? ` · ${whName(l.warehouseId) || ''}` : ''}</div></div>
           <div className="font-bold tabular-nums shrink-0">{l.qty.toLocaleString('vi-VN')} <span className="text-xs font-normal text-slate-500">{l.unit}</span></div></div>
         <div className="flex flex-wrap items-center gap-2"><ExpiryBadge lot={l} />
           <button onClick={() => onTrace(l.id)} className="text-xs font-bold text-blue-700 cursor-pointer py-1">Truy xuất lô</button>
@@ -130,7 +146,7 @@ function LotsList({ lots, onTrace, action }: { lots: LotView[]; onTrace: (id: st
         {lots.map(l => (
           <tr key={l.id}>
             <Td><div className="font-semibold">{l.name}</div><div className="text-xs text-slate-400">{l.sku}</div></Td>
-            <Td className="font-mono text-xs">{l.lotNo}</Td>
+            <Td className="font-mono text-xs">{l.lotNo}{whName && <div className="font-sans text-slate-400">{whName(l.warehouseId)}</div>}</Td>
             <Td className="text-xs">{l.mfgDate ? fmtDate(l.mfgDate) : '—'}</Td>
             <Td className="text-xs font-semibold">{l.expiryDate ? fmtDate(l.expiryDate) : '—'}</Td>
             <Td><ExpiryBadge lot={l} /></Td>
@@ -147,9 +163,9 @@ function LotsList({ lots, onTrace, action }: { lots: LotView[]; onTrace: (id: st
 }
 
 // ================================================================ expiry
-function ExpiryPanel({ refreshKey, manage, onTrace, onWriteOff }: { refreshKey: number; manage: boolean; onTrace: (id: string) => void; onWriteOff: (l: LotView) => void }) {
+function ExpiryPanel({ refreshKey, wh, whName, manage, onTrace, onWriteOff }: { refreshKey: number; wh: string; whName?: (id?: string) => string | undefined; manage: boolean; onTrace: (id: string) => void; onWriteOff: (l: LotView) => void }) {
   const [filter, setFilter] = useState<'risk' | 'Hết hạn' | 'Cận date' | 'all'>('risk');
-  const { data, error, loading, reload } = useLoad(() => crm.inventory.lots(), [refreshKey]);
+  const { data, error, loading, reload } = useLoad(() => crm.inventory.lots({ warehouseId: wh || undefined }), [refreshKey, wh]);
   if (error) return <ErrorBox error={error} onRetry={reload} />;
   if (loading && !data) return <Loading />;
   const lots = data!.lots;
@@ -165,7 +181,7 @@ function ExpiryPanel({ refreshKey, manage, onTrace, onWriteOff }: { refreshKey: 
       ]} />
       <p className="text-xs text-slate-500">Hàng hết hạn <b>không được xuất bán</b> — hệ thống tự xuất lô có hạn gần nhất trước (FEFO). Cận date: còn ≤ 90 ngày (chỉnh riêng từng sản phẩm trong mục Sản phẩm). Gợi ý: tạo chương trình khuyến mãi để đẩy hàng cận date.</p>
       <Card>
-        <LotsList lots={shown} onTrace={onTrace} action={manage ? l => l.status === 'Hết hạn' && (
+        <LotsList lots={shown} whName={whName} onTrace={onTrace} action={manage ? l => l.status === 'Hết hạn' && (
           <Button variant="danger" className="!py-1" onClick={() => onWriteOff(l)}><Trash2 className="w-3.5 h-3.5" /> Xuất huỷ</Button>
         ) : undefined} />
       </Card>
@@ -174,7 +190,7 @@ function ExpiryPanel({ refreshKey, manage, onTrace, onWriteOff }: { refreshKey: 
 }
 
 // ================================================================ vouchers
-const KIND_LABEL: Record<InventoryVoucher['kind'], { label: string; tone: Tone }> = { in: { label: 'Nhập', tone: 'green' }, out: { label: 'Xuất', tone: 'red' }, count: { label: 'Kiểm kê', tone: 'blue' } };
+const KIND_LABEL: Record<InventoryVoucher['kind'], { label: string; tone: Tone }> = { in: { label: 'Nhập', tone: 'green' }, out: { label: 'Xuất', tone: 'red' }, count: { label: 'Kiểm kê', tone: 'blue' }, transfer: { label: 'Chuyển kho', tone: 'amber' } };
 
 function VouchersPanel({ refreshKey }: { refreshKey: number }) {
   const { data, error, loading, reload } = useLoad(() => crm.inventory.vouchers(), [refreshKey]);
@@ -230,18 +246,18 @@ function VouchersPanel({ refreshKey }: { refreshKey: number }) {
 }
 
 // ================================================================ stock card
-function CardPanel({ refreshKey }: { refreshKey: number }) {
+function CardPanel({ refreshKey, wh }: { refreshKey: number; wh: string }) {
   const products = useLoad(() => crm.products.list(), []);
   const [productId, setProductId] = useState('');
   const [type, setType] = useState('');
-  const { data, error, loading, reload } = useLoad(() => crm.inventory.moves({ productId: productId || undefined, type: type || undefined }), [refreshKey, productId, type]);
+  const { data, error, loading, reload } = useLoad(() => crm.inventory.moves({ productId: productId || undefined, type: type || undefined, warehouseId: wh || undefined }), [refreshKey, productId, type, wh]);
   if (error) return <ErrorBox error={error} onRetry={reload} />;
   const rows = data?.moves || [];
   return (
     <>
       <div className="flex flex-col sm:flex-row gap-2">
         <Select value={productId} onChange={e => setProductId(e.target.value)} className="sm:w-80" aria-label="Lọc theo sản phẩm"><option value="">Tất cả sản phẩm</option>{(products.data?.products || []).map(p => <option key={p.id} value={p.id}>{p.sku} · {p.name}</option>)}</Select>
-        <Select value={type} onChange={e => setType(e.target.value)} className="sm:w-56" aria-label="Lọc theo loại"><option value="">Mọi loại</option>{['Nhập mua', 'Nhập trả hàng', 'Nhập khác', 'Tồn đầu kỳ', 'Xuất bán', 'Xuất huỷ', 'Xuất mẫu / tặng', 'Xuất khác', 'Hoàn kho huỷ đơn', 'Điều chỉnh kiểm kê'].map(t => <option key={t}>{t}</option>)}</Select>
+        <Select value={type} onChange={e => setType(e.target.value)} className="sm:w-56" aria-label="Lọc theo loại"><option value="">Mọi loại</option>{['Nhập mua', 'Nhập trả hàng', 'Nhập khác', 'Tồn đầu kỳ', 'Xuất bán', 'Xuất huỷ', 'Xuất mẫu / tặng', 'Xuất khác', 'Hoàn kho huỷ đơn', 'Điều chỉnh kiểm kê', 'Xuất chuyển kho', 'Nhập chuyển kho'].map(t => <option key={t}>{t}</option>)}</Select>
       </div>
       <Card>
         {loading && !data ? <Loading /> : rows.length === 0 ? <Empty text="Chưa có biến động" /> : (<>
@@ -343,7 +359,8 @@ function TraceModal({ lotId, onClose }: { lotId: string; onClose: () => void }) 
 interface RLine { productId: string; lotNo: string; mfgDate: string; expiryDate: string; qty: number; cost: number }
 const blankLine = (): RLine => ({ productId: '', lotNo: '', mfgDate: '', expiryDate: '', qty: 0, cost: 0 });
 
-function ReceiptModal({ notify, onClose, onDone }: { notify: (m: string) => void; onClose: () => void; onDone: () => void }) {
+function ReceiptModal({ notify, onClose, onDone, warehouses, defaultWh }: { notify: (m: string) => void; onClose: () => void; onDone: () => void; warehouses: Warehouse[]; defaultWh: string }) {
+  const [warehouseId, setWarehouseId] = useState(defaultWh || 'MAIN');
   const products = useLoad(() => crm.products.list(), []);
   const list = (products.data?.products || []).filter(p => p.status !== 'Ngừng bán');
   const [reason, setReason] = useState('Nhập mua');
@@ -358,7 +375,7 @@ function ReceiptModal({ notify, onClose, onDone }: { notify: (m: string) => void
     const valid = lines.filter(l => l.productId && l.qty > 0);
     if (!valid.length) return notify('Thêm ít nhất 1 dòng có sản phẩm và số lượng');
     const r = await run(() => crm.inventory.receipt({
-      reason, partner: partner || undefined, note: note || undefined,
+      reason, partner: partner || undefined, note: note || undefined, warehouseId,
       lines: valid.map(l => ({ productId: l.productId, lotNo: l.lotNo, mfgDate: l.mfgDate || undefined, expiryDate: l.expiryDate || undefined, qty: l.qty, cost: l.cost || undefined })),
     }));
     if (r) { notify(`Đã lập phiếu nhập ${r.voucher.code}`); onDone(); }
@@ -372,6 +389,7 @@ function ReceiptModal({ notify, onClose, onDone }: { notify: (m: string) => void
           <Field label="Loại nhập"><Select value={reason} onChange={e => setReason(e.target.value)}><option>Nhập mua</option><option>Nhập trả hàng</option><option>Nhập khác</option></Select></Field>
           <Field label={reason === 'Nhập trả hàng' ? 'Khách trả hàng' : 'Nhà cung cấp / nguồn'} className="sm:col-span-2"><Input value={partner} onChange={e => setPartner(e.target.value)} placeholder="VD: Nhà máy Pure — Bình Dương" /></Field>
         </div>
+        {warehouses.length > 1 && <Field label="Nhập vào kho"><Select value={warehouseId} onChange={e => setWarehouseId(e.target.value)}>{warehouses.filter(w => w.active !== false).map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</Select></Field>}
         <div className="space-y-3">
           {lines.map((l, i) => {
             const p = prod(l.productId);
@@ -409,8 +427,8 @@ function ReceiptModal({ notify, onClose, onDone }: { notify: (m: string) => void
 }
 
 // ================================================================ issue
-function IssueModal({ notify, preset, onClose, onDone }: { notify: (m: string) => void; preset?: { reason: string; lot: LotView }; onClose: () => void; onDone: () => void }) {
-  const lotsQ = useLoad(() => crm.inventory.lots(), []);
+function IssueModal({ notify, preset, onClose, onDone, wh }: { notify: (m: string) => void; preset?: { reason: string; lot: LotView }; onClose: () => void; onDone: () => void; wh: string }) {
+  const lotsQ = useLoad(() => crm.inventory.lots({ warehouseId: wh || undefined }), [wh]);
   const lots = lotsQ.data?.lots || [];
   const [reason, setReason] = useState(preset?.reason || 'Xuất mẫu / tặng');
   const [partner, setPartner] = useState('');

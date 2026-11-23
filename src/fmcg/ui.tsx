@@ -38,7 +38,14 @@ export const VND_PER_POINT = 10_000;
 
 export const B2B_CHANNELS = ['Nhà phân phối', 'Đại lý cấp 1', 'Đại lý cấp 2', 'Tạp hoá (GT)', 'Siêu thị/Chuỗi (MT)', 'HoReCa', 'Doanh nghiệp'] as const;
 export const ORDER_CHANNELS = ['Sales thị trường', 'Zalo', 'Facebook', 'Website', 'Sàn TMĐT', 'Hotline', 'Cửa hàng'];
-export const PAYMENT_METHODS = ['Tiền mặt', 'Chuyển khoản', 'VietQR', 'COD', 'Ví điện tử', 'Bù trừ công nợ'];
+export const PAYMENT_METHODS = ['Tiền mặt', 'Chuyển khoản', 'VietQR', 'COD', 'Ví điện tử', 'Bù trừ công nợ', 'Số dư khách hàng'];
+/** Where money goes back when an order is cancelled / returned (server REFUND_METHODS). */
+export const REFUND_METHOD_LABELS: Record<string, string> = {
+  'Tiền mặt': 'Hoàn tiền mặt cho khách',
+  'Chuyển khoản': 'Hoàn chuyển khoản cho khách',
+  'Ghi có cho khách': 'Giữ làm số dư trả trước của khách',
+  'Bù trừ công nợ': 'Bù trừ vào các đơn còn nợ (phần thừa giữ làm số dư)',
+};
 export const VISIT_PURPOSES = ['Lấy đơn', 'Chào hàng', 'Thu nợ', 'Trưng bày', 'Kiểm tồn', 'Chăm sóc khách hàng'];
 
 // ------------------------------------------------------------------ status colors

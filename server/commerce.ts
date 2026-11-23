@@ -7,6 +7,7 @@ import type {
   VisitRecord, SalesTarget, GeoPoint,
 } from './commerce-types';
 import { dayOf, addDaysYmd, daysBetweenYmd } from './dates';
+import { minStockOf } from './inventory';
 
 const DAY_MS = 86_400_000;
 
@@ -84,15 +85,31 @@ export const DISCOUNT_APPROVAL_THRESHOLD = Number(process.env.DISCOUNT_APPROVAL_
  * Reasons an order must wait for a manager. Empty array → auto-confirm.
  * `currentDebt` is the customer's open receivable BEFORE this order.
  */
+/**
+ * A B2B customer with debt overdue by MORE than this many days needs approval
+ * for any new order bought on credit. Empty / "off" disables the rule.
+ */
+export const OVERDUE_APPROVAL_DAYS = (() => {
+  const raw = (process.env.OVERDUE_APPROVAL_DAYS ?? '30').trim();
+  const n = Number(raw);
+  return raw === '' || raw === 'off' || !Number.isFinite(n) ? null : Math.max(0, n);
+})();
+
 export function approvalReasons(
   customer: Pick<CustomerRecord, 'type' | 'creditLimit'>,
   currentDebt: number,
   order: { items: OrderItem[]; subtotal: number; discountAmount: number; total: number; paidAmount: number },
+  /** Oldest overdue debt of this customer, in days (0 = nothing overdue). */
+  maxDaysOverdue = 0,
+  overdueLimit: number | null = OVERDUE_APPROVAL_DAYS,
 ): string[] {
   const reasons: string[] = [];
   const unpaid = Math.max(0, order.total - order.paidAmount);
   if (customer.type === 'B2B' && (customer.creditLimit || 0) > 0 && unpaid > 0 && currentDebt + unpaid > (customer.creditLimit || 0)) {
     reasons.push(`Vượt hạn mức công nợ: ${fmt(currentDebt + unpaid)} / ${fmt(customer.creditLimit || 0)}`);
+  }
+  if (customer.type === 'B2B' && overdueLimit !== null && unpaid > 0 && maxDaysOverdue > overdueLimit) {
+    reasons.push(`Khách có nợ quá hạn ${maxDaysOverdue} ngày (cho phép ≤ ${overdueLimit} ngày)`);
   }
   const maxLine = Math.max(0, ...order.items.filter(i => !i.isGift).map(i => i.discountPercent));
   if (maxLine > DISCOUNT_APPROVAL_THRESHOLD) reasons.push(`Chiết khấu dòng ${maxLine}% > ${DISCOUNT_APPROVAL_THRESHOLD}%`);
@@ -442,7 +459,7 @@ export function commerceDashboard(
     overdueTotal: rec.filter(r => r.daysOverdue > 0).reduce((s, r) => s + r.balance, 0),
     aging,
     lowStock: products.filter(p => p.status === 'Đang bán')
-      .map(p => ({ id: p.id, sku: p.sku, name: p.name, stock: sellableOf(p) }))
-      .filter((p): p is { id: string; sku: string; name: string; stock: number } => typeof p.stock === 'number' && p.stock <= 10),
+      .map(p => ({ id: p.id, sku: p.sku, name: p.name, stock: sellableOf(p), minStock: minStockOf(p) }))
+      .filter((p): p is { id: string; sku: string; name: string; stock: number; minStock: number } => typeof p.stock === 'number' && p.stock <= p.minStock),
   };
 }
