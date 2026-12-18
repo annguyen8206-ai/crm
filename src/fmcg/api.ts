@@ -27,6 +27,9 @@ export interface PrintData {
   buyer?: { name: string; companyName?: string; taxCode?: string; address?: string; phone: string; contactPerson?: string; code: string };
   warehouse?: WarehouseRecord; vatRates: Record<string, number>; customerDebt?: number;
 }
+export interface VoucherPrintData {
+  voucher: InventoryVoucher; seller: PrintData['seller']; from?: WarehouseRecord; to?: WarehouseRecord; units: Record<string, string>;
+}
 export type LotView = LotRecord & { name: string; unit: string; daysLeft: number | null; status: ExpiryStatus };
 export interface StockRow {
   productId: string; sku: string; name: string; unit: string; status: string; trackExpiry: boolean;
@@ -142,8 +145,9 @@ export const crm = {
     lots: (p?: { productId?: string; status?: string; includeEmpty?: boolean; warehouseId?: string }) => request<{ lots: LotView[]; total: number }>(`/inventory/lots${qs(p)}`),
     warehouses: () => request<{ warehouses: Warehouse[] }>('/inventory/warehouses'),
     saveWarehouse: (data: Partial<WarehouseRecord>) => request<{ warehouse: WarehouseRecord }>('/inventory/warehouses', post(data)),
-    transfer: (data: { toWarehouseId: string; note?: string; lines: Array<{ lotId: string; qty: number }> }) =>
+    transfer: (data: { toWarehouseId: string; note?: string; transport?: InventoryVoucher['transport']; lines: Array<{ lotId: string; qty: number }> }) =>
       request<{ voucher: InventoryVoucher }>('/inventory/transfers', post(data)),
+    voucherPrint: (id: string) => request<VoucherPrintData>(`/inventory/vouchers/${encodeURIComponent(id)}/print`),
     reorder: () => request<{ rows: ReorderRow[] }>('/inventory/reorder'),
     purchaseOrders: (status?: string) => request<{ purchaseOrders: PurchaseOrder[]; total: number }>(`/purchase-orders${qs({ status, limit: 300 })}`),
     createPo: (data: { supplier: string; warehouseId?: string; expectedDate?: string; note?: string; lines: Array<{ productId: string; qty: number; cost?: number }> }) =>

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { PackagePlus, PackageMinus, ClipboardCheck, Plus, Trash2, Search, Route, ArrowLeftRight } from 'lucide-react';
+import { PackagePlus, PackageMinus, ClipboardCheck, Plus, Trash2, Search, Route, ArrowLeftRight, Printer } from 'lucide-react';
 import { crm, type LotView, type StockRow, type InventoryVoucher, type Product, type ExpiryStatus, type Warehouse } from './api';
 import {
   PageHeader, Card, Tabs, Stat, Table, MobileList, Th, Td, Badge, Button, Modal, Drawer, Field, Input, Select, Textarea,
@@ -8,6 +8,7 @@ import {
 import { ExportButton } from './ExportButton';
 import { PurchasePanel, WarehousesPanel, TransferModal } from './InventoryExtra';
 import { ScanInput } from './ScanInput';
+import { printTransfer } from './printVoucher';
 
 const EXPIRY_TONE: Record<ExpiryStatus, Tone> = { 'Hết hạn': 'red', 'Cận date': 'amber', 'Còn hạn': 'green', 'Không hạn': 'slate' };
 const MOVE_IN = (q: number) => q > 0;
@@ -59,7 +60,7 @@ export function InventoryView(props: ViewProps) {
       )}
       {section === 'stock' && <StockPanel refreshKey={key} wh={wh} onOpen={setProductId} />}
       {section === 'expiry' && <ExpiryPanel refreshKey={key} wh={wh} whName={multi ? (id => warehouses.find(w => w.id === (id || 'MAIN'))?.name) : undefined} manage={manage} onTrace={setTraceLot} onWriteOff={lot => setDialog({ kind: 'issue', preset: { reason: 'Xuất huỷ', lot } })} />}
-      {section === 'vouchers' && <VouchersPanel refreshKey={key} />}
+      {section === 'vouchers' && <VouchersPanel refreshKey={key} notify={notify} whName={id => warehouses.find(w => w.id === (id || 'MAIN'))?.name} />}
       {section === 'card' && <CardPanel refreshKey={key} wh={wh} />}
       {section === 'purchase' && <PurchasePanel refreshKey={key} manage={manage} warehouses={warehouses} notify={notify} onChanged={() => setBump(b => b + 1)} />}
       {section === 'warehouses' && <WarehousesPanel warehouses={warehouses} admin={can('canAdminister')} notify={notify} onChanged={() => setBump(b => b + 1)} />}
@@ -193,7 +194,7 @@ function ExpiryPanel({ refreshKey, wh, whName, manage, onTrace, onWriteOff }: { 
 // ================================================================ vouchers
 const KIND_LABEL: Record<InventoryVoucher['kind'], { label: string; tone: Tone }> = { in: { label: 'Nhập', tone: 'green' }, out: { label: 'Xuất', tone: 'red' }, count: { label: 'Kiểm kê', tone: 'blue' }, transfer: { label: 'Chuyển kho', tone: 'amber' } };
 
-function VouchersPanel({ refreshKey }: { refreshKey: number }) {
+function VouchersPanel({ refreshKey, whName, notify }: { refreshKey: number; whName?: (id?: string) => string | undefined; notify?: (m: string) => void }) {
   const { data, error, loading, reload } = useLoad(() => crm.inventory.vouchers(), [refreshKey]);
   const [open, setOpen] = useState<InventoryVoucher | null>(null);
   if (error) return <ErrorBox error={error} onRetry={reload} />;
@@ -230,6 +231,15 @@ function VouchersPanel({ refreshKey }: { refreshKey: number }) {
         <Modal open onClose={() => setOpen(null)} wide title={`${open.code} · ${open.reason}`}>
           <div className="space-y-3 text-sm">
             <div className="text-slate-600">{fmtDateTime(open.createdAt)} · {open.createdBy}{open.partner ? ` · ${open.partner}` : ''}</div>
+            {open.kind === 'transfer' && (
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 border border-amber-200 rounded-xl p-3">
+                <div className="text-xs text-slate-700">
+                  <div><b>{whName?.(open.warehouseId) || 'Kho chính'}</b> → <b>{whName?.(open.toWarehouseId) || open.toWarehouseId}</b></div>
+                  {open.transport && <div>{[open.transport.driver && `Tài xế ${open.transport.driver}`, open.transport.driverPhone, open.transport.vehicle && `xe ${open.transport.vehicle}`, open.transport.receiver && `người nhận ${open.transport.receiver}`].filter(Boolean).join(' · ')}</div>}
+                </div>
+                <Button variant="secondary" onClick={() => printTransfer(open.id).catch(e => notify?.(e.message))}><Printer className="w-4 h-4" /> In phiếu chuyển kho</Button>
+              </div>
+            )}
             {open.note && <p className="bg-slate-50 rounded-xl p-3">{open.note}</p>}
             <ul className="divide-y divide-slate-100 border border-slate-200 rounded-xl">
               {open.lines.map((l, i) => (

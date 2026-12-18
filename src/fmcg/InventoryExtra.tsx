@@ -1,8 +1,9 @@
 // Warehouse screen extras: purchase orders + reorder suggestions, warehouse list, stock transfers.
 import React, { useState } from 'react';
-import { Plus, Trash2, ShoppingCart, PackageCheck, XCircle, ArrowLeftRight } from 'lucide-react';
-import { crm, type Warehouse, type PurchaseOrder, type ReorderRow, type LotView, type Product } from './api';
+import { Plus, Trash2, ShoppingCart, PackageCheck, XCircle, ArrowLeftRight, Printer, CheckCircle2 } from 'lucide-react';
+import { crm, type Warehouse, type PurchaseOrder, type ReorderRow, type LotView, type Product, type InventoryVoucher } from './api';
 import { ScanInput } from './ScanInput';
+import { printTransfer } from './printVoucher';
 import {
   Card, Stat, Table, MobileList, Th, Td, Badge, Button, Modal, Field, Input, Select, Textarea,
   Loading, ErrorBox, Empty, useLoad, useAction, vnd, shortVnd, fmtDate, fmtDateTime, today, type Tone,
@@ -250,6 +251,9 @@ export function TransferModal({ warehouses, from: initialFrom, notify, onClose, 
   const lots: LotView[] = (lotsQ.data?.lots || []).filter(l => l.status !== 'Hết hạn');
   const [lines, setLines] = useState<Array<{ lotId: string; qty: number }>>([{ lotId: '', qty: 0 }]);
   const [note, setNote] = useState('');
+  const [transport, setTransport] = useState<NonNullable<InventoryVoucher['transport']>>({});
+  const [saved, setSaved] = useState<InventoryVoucher | null>(null);
+  const tp = (patch: Partial<NonNullable<InventoryVoucher['transport']>>) => setTransport(t => ({ ...t, ...patch }));
   const { busy, run } = useAction(notify);
   const set = (i: number, patch: Partial<{ lotId: string; qty: number }>) => setLines(ls => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
   const productsQ = useLoad(() => crm.products.list(), []);
@@ -266,9 +270,19 @@ export function TransferModal({ warehouses, from: initialFrom, notify, onClose, 
     const valid = lines.filter(l => l.lotId && l.qty > 0);
     if (!to || to === from) return notify('Chọn kho đích khác kho nguồn');
     if (!valid.length) return notify('Chọn lô và số lượng chuyển');
-    const r = await run(() => crm.inventory.transfer({ toWarehouseId: to, note: note || undefined, lines: valid }));
-    if (r) { notify(`Đã lập phiếu chuyển kho ${r.voucher.code}`); onDone(); }
+    const r = await run(() => crm.inventory.transfer({ toWarehouseId: to, note: note || undefined, transport, lines: valid }));
+    if (r) { notify(`Đã lập phiếu chuyển kho ${r.voucher.code}`); setSaved(r.voucher); }
   };
+  if (saved) return (
+    <Modal open onClose={onDone} title={`Đã lập phiếu chuyển kho ${saved.code}`}
+      footer={<><Button variant="secondary" onClick={onDone}>Đóng</Button><Button onClick={() => printTransfer(saved.id).catch(e => notify(e.message))}><Printer className="w-4 h-4" /> In phiếu cho tài xế</Button></>}>
+      <div className="space-y-2 text-sm">
+        <div className="flex items-center gap-2 font-semibold text-emerald-700"><CheckCircle2 className="w-5 h-5" /> {whName(warehouses, saved.warehouseId)} → {whName(warehouses, saved.toWarehouseId)}</div>
+        <div>{saved.lines.length} lô · {saved.lines.reduce((s, l) => s + l.qty, 0).toLocaleString('vi-VN')} đơn vị{saved.transport?.driver ? ` · tài xế ${saved.transport.driver}` : ''}{saved.transport?.vehicle ? ` · xe ${saved.transport.vehicle}` : ''}</div>
+        <p className="text-xs text-slate-500">In "Phiếu xuất kho kiêm vận chuyển nội bộ" đưa tài xế mang theo hàng; thủ kho bên nhận ghi số thực nhập và ký. Có thể in lại trong mục Phiếu nhập / xuất.</p>
+      </div>
+    </Modal>
+  );
   return (
     <Modal open onClose={onClose} wide title="Chuyển kho"
       footer={<><Button variant="secondary" onClick={onClose}>Huỷ</Button><Button disabled={busy} onClick={save}><ArrowLeftRight className="w-4 h-4" /> Lưu phiếu chuyển</Button></>}>
@@ -298,7 +312,17 @@ export function TransferModal({ warehouses, from: initialFrom, notify, onClose, 
             <Button variant="ghost" onClick={() => setLines(ls => [...ls, { lotId: '', qty: 0 }])}><Plus className="w-4 h-4" /> Thêm lô</Button>
           </div>
         )}
-        <Field label="Ghi chú"><Textarea rows={2} value={note} onChange={e => setNote(e.target.value)} placeholder="Xe vận chuyển, người nhận…" /></Field>
+        <div className="border border-slate-200 rounded-xl p-3 space-y-3">
+          <div className="text-sm font-semibold text-slate-700">Thông tin giao nhận <span className="font-normal text-xs text-slate-500">(in lên phiếu cho tài xế — để trống thì phiếu chừa chỗ ghi tay)</span></div>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <Field label="Người vận chuyển (tài xế)"><Input value={transport.driver || ''} onChange={e => tp({ driver: e.target.value })} /></Field>
+            <Field label="SĐT tài xế"><Input inputMode="tel" value={transport.driverPhone || ''} onChange={e => tp({ driverPhone: e.target.value })} /></Field>
+            <Field label="Phương tiện / biển số xe"><Input value={transport.vehicle || ''} onChange={e => tp({ vehicle: e.target.value })} placeholder="Xe tải 51C-123.45" /></Field>
+            <Field label="Người nhận tại kho đến"><Input value={transport.receiver || ''} onChange={e => tp({ receiver: e.target.value })} /></Field>
+            <Field label="Căn cứ lệnh điều động số" className="sm:col-span-2"><Input value={transport.order || ''} onChange={e => tp({ order: e.target.value })} placeholder="Không bắt buộc" /></Field>
+          </div>
+        </div>
+        <Field label="Ghi chú"><Textarea rows={2} value={note} onChange={e => setNote(e.target.value)} /></Field>
       </div>
     </Modal>
   );

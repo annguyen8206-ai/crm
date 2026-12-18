@@ -1,6 +1,7 @@
 import type { Express, Request } from 'express';
 import { dbStore } from '../store';
-import { requirePerm, isAdmin } from '../rbac';
+import { requirePerm, isAdmin, hasPerm } from '../rbac';
+import { companyInfo } from '../brand';
 import { pageOf } from '../http-util';
 import {
   RECEIPT_REASONS, ISSUE_REASONS, StockError, receive, issueFromLot, stockSummary, lotView, nextVoucherCode,
@@ -164,6 +165,18 @@ export function registerInventoryRoutes(app: Express): void {
     res.json({ vouchers: p.page, total: p.total });
   });
 
+  /** Everything a printed voucher needs: company, both warehouses (name + address) and the unit of each line. */
+  app.get('/api/inventory/vouchers/:id/print', requirePerm('canViewInventory'), (req, res) => {
+    const v = dbStore.inventoryVouchers.find(x => x.id === req.params.id || x.code === req.params.id);
+    if (!v) return res.status(404).json({ error: 'Không tìm thấy phiếu' });
+    const all = warehouseList(dbStore.collections);
+    const wh = (id?: string) => all.find(w => w.id === (id || MAIN_WAREHOUSE));
+    res.json({
+      voucher: v, seller: companyInfo(), from: wh(v.warehouseId), to: v.toWarehouseId ? wh(v.toWarehouseId) : undefined,
+      units: Object.fromEntries(v.lines.map(l => [l.productId, dbStore.products.find(p => p.id === l.productId)?.unit || ''])),
+    });
+  });
+
   // ------------------------------------------------------------------ receipt (PN)
   app.post('/api/inventory/receipts', requirePerm('canManageInventory'), (req, res) => {
     try {
@@ -248,8 +261,10 @@ export function registerInventoryRoutes(app: Express): void {
 
   /** Create / rename / deactivate a warehouse. Body: { id?, code, name, branchId, address, active }. */
   app.post('/api/inventory/warehouses', (req, res) => {
-    if (!isAdmin(req.authUser?.role)) return res.status(403).json({ error: 'Chỉ Quản trị viên được thêm / sửa kho' });
     const b = req.body || {};
+    // A storekeeper may add a new warehouse (e.g. the factory warehouse, from PURE GLOBAL QMS); renaming or closing one stays with the admin.
+    const mayCreate = !b.id && hasPerm(req.authUser?.role, 'canManageInventory');
+    if (!isAdmin(req.authUser?.role) && !mayCreate) return res.status(403).json({ error: 'Chỉ Quản trị viên được sửa kho; Thủ kho chỉ được thêm kho mới' });
     const name = str(b.name, 120);
     if (!name) return res.status(400).json({ error: 'Cần tên kho' });
     const all = warehouseList(dbStore.collections);
@@ -289,9 +304,13 @@ export function registerInventoryRoutes(app: Express): void {
           const p = dbStore.products.find(x => x.id === src.productId);
           lines.push({ productId: src.productId, sku: src.sku, name: p?.name || src.sku, lotId: src.id, lotNo: src.lotNo, expiryDate: src.expiryDate, qty, cost: src.cost });
         }
+        const t = b.transport || {};
+        const transport = { order: str(t.order, 200), driver: str(t.driver, 120), driverPhone: str(t.driverPhone, 30), vehicle: str(t.vehicle, 60), receiver: str(t.receiver, 120) };
+        const hasTransport = Object.values(transport).some(Boolean);
         const v: InventoryVoucher = {
           id: `iv-${Date.now()}`, code, kind: 'transfer', reason: 'Xuất chuyển kho', note: str(b.note, 2000), lines,
           warehouseId: fromWh, toWarehouseId: to, createdBy: actor(req), createdAt: new Date().toISOString(),
+          ...(hasTransport ? { transport: JSON.parse(JSON.stringify(transport)) } : {}),
         };
         dbStore.inventoryVouchers.unshift(v);
         return v;

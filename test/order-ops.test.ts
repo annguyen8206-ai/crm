@@ -174,6 +174,29 @@ describe('warehouses', () => {
     const off = await request(app).post('/api/inventory/warehouses').set(as('admin')).send({ id: wh.id, name: 'Kho HCM', active: false });
     expect(off.status).toBe(400);
   });
+
+  it('lets the storekeeper add (not edit) a warehouse and prints the transfer note with the driver', async () => {
+    const created = await request(app).post('/api/inventory/warehouses').set(as('Thủ kho')).send({ name: 'Kho Nhà máy', address: 'KCN' });
+    expect(created.status, JSON.stringify(created.body)).toBe(200);
+    const wh = created.body.warehouse;
+    expect(wh.code).toBe('KHO-NHÀ-MÁY');
+    const rename = await request(app).post('/api/inventory/warehouses').set(as('Thủ kho')).send({ id: wh.id, name: 'Khác' });
+    expect(rename.status).toBe(403);
+
+    const p = await product();
+    await stockIn(p.id, 10, 'L9');
+    const lotId = dbStore.lots[0].id;
+    const t = await request(app).post('/api/inventory/transfers').set(as('Thủ kho'))
+      .send({ toWarehouseId: wh.id, transport: { driver: 'Nguyễn Văn Tài', vehicle: '51C-123.45', junk: 'x' }, lines: [{ lotId, qty: 3 }] });
+    expect(t.status, JSON.stringify(t.body)).toBe(201);
+    expect(t.body.voucher.transport).toEqual({ driver: 'Nguyễn Văn Tài', vehicle: '51C-123.45' });
+
+    const pr = await request(app).get(`/api/inventory/vouchers/${t.body.voucher.id}/print`).set(as('Thủ kho'));
+    expect(pr.status).toBe(200);
+    expect(pr.body.from).toMatchObject({ id: 'MAIN' });
+    expect(pr.body.to).toMatchObject({ id: wh.id, name: 'Kho Nhà máy', address: 'KCN' });
+    expect(pr.body.units[p.id]).toBeTruthy();
+  });
 });
 
 describe('purchase orders + reorder', () => {

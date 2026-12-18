@@ -76,6 +76,8 @@ export interface InventoryVoucher {
   reason: MoveType;
   partner?: string;        // supplier / recipient
   note?: string;
+  /** Transfer only: who carries the goods — printed on the internal transfer note (phiếu xuất kho kiêm vận chuyển nội bộ). */
+  transport?: { order?: string; driver?: string; driverPhone?: string; vehicle?: string; receiver?: string };
   lines: VoucherLine[];
   createdBy?: string;
   createdAt: string;
