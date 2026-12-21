@@ -3,6 +3,9 @@ import { dbStore } from '../store';
 import { requirePerm, isAdmin, hasPerm } from '../rbac';
 import { companyInfo } from '../brand';
 import { pageOf } from '../http-util';
+import { recordAudit } from '../audit';
+import { barcodeTakenBy } from './commerce';
+import type { ProductRecord } from '../commerce-types';
 import {
   RECEIPT_REASONS, ISSUE_REASONS, StockError, receive, issueFromLot, stockSummary, lotView, nextVoucherCode,
   localDay, fefo, transferLot, warehouseList, whOf, reorderSuggestions, MAIN_WAREHOUSE,
@@ -311,6 +314,85 @@ export function registerInventoryRoutes(app: Express): void {
     } catch (e: any) {
       res.status(400).json({ error: e.message });
     }
+  });
+
+  // ------------------------------------------------------------------ finished-goods catalogue (from PURE GLOBAL QMS)
+  /**
+   * A storekeeper may add a finished product made by the factory and correct its identity (SKU, name, unit,
+   * barcode, category, pack size, expiry tracking) — e.g. from PURE GLOBAL QMS, so a QA-released batch goes
+   * under the right product. Prices, cost and selling status stay with the catalogue managers (/api/products):
+   * a product added here without a retail price is "Sắp ra mắt" until they price it.
+   * Body: { sku, name, unit, category, barcode, packSize, trackExpiry, priceLE? }.
+   */
+  const SKU_RE = /^[A-Z0-9][A-Z0-9._/-]*$/;
+  const identityOf = (b: any) => {
+    const out: Partial<ProductRecord> = {};
+    for (const k of ['sku', 'name', 'unit', 'category', 'barcode'] as const) {
+      if (k in b) (out as any)[k] = str(b[k], k === 'name' ? 200 : 60) || '';
+    }
+    if (out.sku) out.sku = out.sku.toUpperCase();
+    if ('packSize' in b) out.packSize = posInt(b.packSize) || undefined;
+    if ('trackExpiry' in b) out.trackExpiry = b.trackExpiry !== false && b.trackExpiry !== 'false';
+    return out;
+  };
+  const logCatalog = (req: Request, action: string, details: string) => recordAudit({
+    userId: req.authUser?.id || '', userName: req.authUser?.name || '', role: req.authUser?.role || '',
+    action, module: 'Sản phẩm', ip: req.ip, details,
+  });
+
+  app.post('/api/inventory/products', requirePerm('canManageProducts', 'canManageInventory'), (req, res) => {
+    const b = req.body || {};
+    const p = identityOf(b);
+    if (!p.sku || !p.name) return res.status(400).json({ error: 'Cần mã SKU và tên sản phẩm' });
+    if (!SKU_RE.test(p.sku)) return res.status(400).json({ error: 'Mã SKU chỉ gồm chữ không dấu, số và - _ . /' });
+    if (dbStore.products.some(x => x.sku === p.sku)) return res.status(409).json({ error: `SKU ${p.sku} đã tồn tại` });
+    const dup = barcodeTakenBy(p.barcode);
+    if (dup) return res.status(409).json({ error: `Mã vạch ${p.barcode} đã gắn cho ${dup.sku} – ${dup.name}` });
+    const le = Math.round(Number(b.priceLE));
+    const priced = Number.isFinite(le) && le > 0;
+    const rec: ProductRecord = {
+      ...p,
+      id: `prd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      sku: p.sku, name: p.name,
+      barcode: p.barcode || undefined,
+      category: p.category || 'Khác',
+      unit: p.unit || 'Chai',
+      prices: priced ? { LE: le } : {},
+      status: priced ? 'Đang bán' : 'Sắp ra mắt',
+      stock: 0,
+      createdAt: new Date().toISOString(),
+    };
+    dbStore.products.unshift(rec);
+    logCatalog(req, 'PRODUCT_CREATE', `${rec.sku} – ${rec.name} (${rec.unit})${priced ? '' : ' · chưa có giá bán'}`);
+    res.status(201).json({ success: true, product: rec });
+  });
+
+  app.put('/api/inventory/products/:id', requirePerm('canManageProducts', 'canManageInventory'), (req, res) => {
+    const p = dbStore.products.find(x => x.id === req.params.id);
+    if (!p) return res.status(404).json({ error: 'Không tìm thấy sản phẩm' });
+    const patch = identityOf(req.body || {});
+    if ('sku' in patch && !patch.sku) return res.status(400).json({ error: 'Cần mã SKU' });
+    if ('name' in patch && !patch.name) return res.status(400).json({ error: 'Cần tên sản phẩm' });
+    if ('unit' in patch && !patch.unit) delete patch.unit;
+    if ('category' in patch && !patch.category) delete patch.category;
+    if (patch.sku && patch.sku !== p.sku) {
+      if (!SKU_RE.test(patch.sku)) return res.status(400).json({ error: 'Mã SKU chỉ gồm chữ không dấu, số và - _ . /' });
+      if (dbStore.products.some(x => x.sku === patch.sku)) return res.status(409).json({ error: `SKU ${patch.sku} đã tồn tại` });
+    }
+    const dup = barcodeTakenBy(patch.barcode, p.id);
+    if (dup) return res.status(409).json({ error: `Mã vạch ${patch.barcode} đã gắn cho ${dup.sku} – ${dup.name}` });
+    // Stock and orders are counted in the unit: changing it once there is history would change what they mean.
+    if (patch.unit && patch.unit !== p.unit && (dbStore.lots.some(l => l.productId === p.id) || dbStore.stockMoves.some(m => m.productId === p.id) ||
+        dbStore.orders.some(o => o.items.some(i => i.productId === p.id)))) {
+      return res.status(400).json({ error: `Sản phẩm ${p.sku} đã có tồn kho / đơn hàng theo đơn vị "${p.unit}" — không đổi đơn vị được` });
+    }
+    if ('barcode' in patch && !patch.barcode) patch.barcode = undefined;
+    const before = `${p.sku} – ${p.name} (${p.unit})`;
+    // Lots carry the SKU for display and trace: keep them in step.
+    if (patch.sku && patch.sku !== p.sku) for (const l of dbStore.lots) if (l.productId === p.id) l.sku = patch.sku;
+    Object.assign(p, patch, { updatedAt: new Date().toISOString() });
+    logCatalog(req, 'PRODUCT_UPDATE', `${before} → ${p.sku} – ${p.name} (${p.unit})`);
+    res.json({ success: true, product: p });
   });
 
   // ------------------------------------------------------------------ warehouses

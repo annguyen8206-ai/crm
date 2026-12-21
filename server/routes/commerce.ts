@@ -248,7 +248,7 @@ const normBarcode = (c?: string) => {
   return /^\d+$/.test(s) ? s.replace(/^0+(?=\d)/, '') : s.toUpperCase();
 };
 /** The other product already holding this barcode, if any — one barcode, one product. */
-function barcodeTakenBy(barcode: string | undefined, exceptId?: string): ProductRecord | undefined {
+export function barcodeTakenBy(barcode: string | undefined, exceptId?: string): ProductRecord | undefined {
   const n = normBarcode(barcode);
   if (!n) return undefined;
   return dbStore.products.find(p => p.id !== exceptId && p.barcode && normBarcode(p.barcode) === n);
