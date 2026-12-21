@@ -35,6 +35,8 @@ export interface StockRow {
   productId: string; sku: string; name: string; unit: string; status: string; trackExpiry: boolean;
   total: number; sellable: number; nearExpiry: number; expired: number; lotCount: number; nextExpiry?: string; value: number;
   minStock?: number; reorderQty?: number;
+  /** Quantity held in each warehouse, largest first. */
+  byWarehouse: Array<{ warehouseId: string; qty: number }>;
 }
 export interface PromotionOffer { code: string; name: string; discount: number; summary: string; giftItems: OrderItem[] }
 import type { PoDraft } from '../../server/po-import';

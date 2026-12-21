@@ -35,6 +35,7 @@ export function InventoryView(props: ViewProps) {
   const whQ = useLoad(() => crm.inventory.warehouses(), [key]);
   const warehouses: Warehouse[] = whQ.data?.warehouses || [];
   const multi = warehouses.length > 1;
+  const whNameOf = (id?: string) => warehouses.find(w => w.id === (id || 'MAIN'))?.name || (!id || id === 'MAIN' ? 'Kho chính' : id);
   const [wh, setWh] = useState('');
 
   return (
@@ -58,14 +59,14 @@ export function InventoryView(props: ViewProps) {
           <option value="">Tất cả kho</option>{warehouses.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
         </Select>
       )}
-      {section === 'stock' && <StockPanel refreshKey={key} wh={wh} onOpen={setProductId} />}
+      {section === 'stock' && <StockPanel refreshKey={key} wh={wh} onOpen={setProductId} whName={whNameOf} />}
       {section === 'expiry' && <ExpiryPanel refreshKey={key} wh={wh} whName={multi ? (id => warehouses.find(w => w.id === (id || 'MAIN'))?.name) : undefined} manage={manage} onTrace={setTraceLot} onWriteOff={lot => setDialog({ kind: 'issue', preset: { reason: 'Xuất huỷ', lot } })} />}
       {section === 'vouchers' && <VouchersPanel refreshKey={key} notify={notify} whName={id => warehouses.find(w => w.id === (id || 'MAIN'))?.name} />}
       {section === 'card' && <CardPanel refreshKey={key} wh={wh} />}
       {section === 'purchase' && <PurchasePanel refreshKey={key} manage={manage} warehouses={warehouses} notify={notify} onChanged={() => setBump(b => b + 1)} />}
       {section === 'warehouses' && <WarehousesPanel warehouses={warehouses} admin={can('canAdminister')} notify={notify} onChanged={() => setBump(b => b + 1)} />}
 
-      {productId && <ProductStockDrawer productId={productId} refreshKey={key} onClose={() => setProductId(null)} onTrace={setTraceLot}
+      {productId && <ProductStockDrawer productId={productId} refreshKey={key} whName={whNameOf} onClose={() => setProductId(null)} onTrace={setTraceLot}
         onCount={manage ? () => { setDialog({ kind: 'count', productId }); setProductId(null); } : undefined} />}
       {traceLot && <TraceModal lotId={traceLot} onClose={() => setTraceLot(null)} />}
       {dialog?.kind === 'transfer' && <TransferModal warehouses={warehouses} from={wh} notify={notify} onClose={() => setDialog(null)} onDone={done} />}
@@ -77,7 +78,11 @@ export function InventoryView(props: ViewProps) {
 }
 
 // ================================================================ stock
-function StockPanel({ refreshKey, wh, onOpen }: { refreshKey: number; wh: string; onOpen: (id: string) => void }) {
+function StockPanel({ refreshKey, wh, onOpen, whName }: { refreshKey: number; wh: string; onOpen: (id: string) => void; whName: (id?: string) => string }) {
+  /** Warehouses holding the product, e.g. "Kho chính: 9.992" "Kho HN: 20". */
+  const where = (r: StockRow) => r.byWarehouse?.length
+    ? <div className="flex flex-wrap gap-1">{r.byWarehouse.map(b => <Badge key={b.warehouseId} tone="sky">{whName(b.warehouseId)}: {b.qty.toLocaleString('vi-VN')}</Badge>)}</div>
+    : <span className="text-slate-400">Chưa có hàng</span>;
   const { data, error, loading, reload } = useLoad(() => crm.inventory.summary(wh || undefined), [refreshKey, wh]);
   const [q, setQ] = useState('');
   if (error) return <ErrorBox error={error} onRetry={reload} />;
@@ -106,14 +111,16 @@ function StockPanel({ refreshKey, wh, onOpen }: { refreshKey: number; wh: string
                 {r.nearExpiry > 0 && <Badge tone="amber">Cận date {r.nearExpiry}</Badge>}
                 {r.nextExpiry && <span className="text-slate-500">HSD gần nhất {fmtDate(r.nextExpiry)}</span>}
               </div>
+              <div className="text-xs">{where(r)}</div>
             </div>
           )} />
           <Table desktopOnly>
-            <thead className="border-b border-slate-100"><tr><Th>Sản phẩm</Th><Th className="text-right">Tồn kho</Th><Th className="text-right">Bán được</Th><Th className="text-right">Cận date</Th><Th className="text-right">Hết hạn</Th><Th>HSD gần nhất</Th><Th className="text-right">Số lô</Th></tr></thead>
+            <thead className="border-b border-slate-100"><tr><Th>Sản phẩm</Th><Th>Đang lưu tại kho</Th><Th className="text-right">Tồn kho</Th><Th className="text-right">Bán được</Th><Th className="text-right">Cận date</Th><Th className="text-right">Hết hạn</Th><Th>HSD gần nhất</Th><Th className="text-right">Số lô</Th></tr></thead>
             <tbody className="divide-y divide-slate-100">
               {rows.map(r => (
                 <tr key={r.productId} onClick={() => onOpen(r.productId)} className="hover:bg-slate-50 cursor-pointer">
                   <Td><div className="font-semibold text-slate-900">{r.name}</div><div className="text-xs text-slate-400">{r.sku} · {r.unit}</div></Td>
+                  <Td className="text-xs">{where(r)}</Td>
                   <Td className="text-right tabular-nums font-semibold">{r.total.toLocaleString('vi-VN')}</Td>
                   <Td className={`text-right tabular-nums ${low(r) ? 'text-rose-600 font-bold' : ''}`}>{r.sellable.toLocaleString('vi-VN')}</Td>
                   <Td className="text-right tabular-nums">{r.nearExpiry ? <span className="text-amber-700 font-semibold">{r.nearExpiry}</span> : '—'}</Td>
@@ -302,13 +309,13 @@ function CardPanel({ refreshKey, wh }: { refreshKey: number; wh: string }) {
 }
 
 // ================================================================ product drawer
-function ProductStockDrawer({ productId, refreshKey, onClose, onTrace, onCount }: { productId: string; refreshKey: number; onClose: () => void; onTrace: (id: string) => void; onCount?: () => void }) {
+function ProductStockDrawer({ productId, refreshKey, onClose, onTrace, onCount, whName }: { productId: string; refreshKey: number; whName: (id?: string) => string; onClose: () => void; onTrace: (id: string) => void; onCount?: () => void }) {
   const lots = useLoad(() => crm.inventory.lots({ productId }), [productId, refreshKey]);
   const moves = useLoad(() => crm.inventory.moves({ productId, limit: 50 }), [productId, refreshKey]);
   const name = lots.data?.lots[0]?.name || moves.data?.moves[0]?.sku || 'Sản phẩm';
   return (
     <Drawer open onClose={onClose} title={name} actions={onCount && <Button variant="secondary" onClick={onCount}><ClipboardCheck className="w-4 h-4" /> Kiểm kê</Button>}>
-      <Card title="Các lô đang tồn">{lots.loading && !lots.data ? <Loading /> : <LotsList lots={lots.data?.lots || []} onTrace={onTrace} />}</Card>
+      <Card title="Các lô đang tồn">{lots.loading && !lots.data ? <Loading /> : <LotsList lots={lots.data?.lots || []} onTrace={onTrace} whName={whName} />}</Card>
       <Card title="Thẻ kho (50 biến động gần nhất)">
         {moves.loading && !moves.data ? <Loading /> : (moves.data?.moves || []).length === 0 ? <Empty text="Chưa có biến động" /> : (
           <ul className="divide-y divide-slate-100">

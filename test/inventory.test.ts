@@ -161,3 +161,16 @@ describe('helpers', () => {
     expect(n.map(x => x.id)).toEqual(expect.arrayContaining(['lots-expired', 'lots-near-expiry']));
   });
 });
+
+describe('stock summary by warehouse', () => {
+  it('lists how much of each product sits in each warehouse', async () => {
+    const { stockSummary } = await import('../server/inventory');
+    const store = { products: [{ id: 'p', sku: 'P', name: 'P', category: 'x', unit: 'Chai', prices: { LE: 1 }, status: 'Đang bán', createdAt: '' }] as any[], lots: [] as any[], stockMoves: [] as any[], inventoryVouchers: [] as any[] };
+    receive(store as any, { productId: 'p', lotNo: 'A', qty: 5, type: 'Nhập mua' });
+    receive(store as any, { productId: 'p', lotNo: 'B', qty: 20, type: 'Nhập mua', warehouseId: 'HN' });
+    receive(store as any, { productId: 'p', lotNo: 'C', qty: 3, type: 'Nhập mua', warehouseId: 'HN' });
+    const row = stockSummary(store as any)[0];
+    expect(row.byWarehouse).toEqual([{ warehouseId: 'HN', qty: 23 }, { warehouseId: 'MAIN', qty: 5 }]);
+    expect(stockSummary(store as any, undefined, 'MAIN')[0].byWarehouse).toEqual([{ warehouseId: 'MAIN', qty: 5 }]);
+  });
+});

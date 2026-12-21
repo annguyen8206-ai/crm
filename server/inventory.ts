@@ -325,7 +325,11 @@ export function stockSummary(store: InventoryStore, today = localDay(), warehous
     const warn = warnDaysOf(p);
     const by = (s: ExpiryStatus) => lots.filter(l => expiryStatus(l, today, warn) === s).reduce((a, l) => a + l.qty, 0);
     const dated = lots.filter(l => l.expiryDate && l.expiryDate >= today);
+    // Where the goods physically are: quantity per warehouse, largest first.
+    const perWh = new Map<string, number>();
+    for (const l of lots) perWh.set(whOf(l), (perWh.get(whOf(l)) || 0) + l.qty);
     return {
+      byWarehouse: [...perWh].map(([warehouseId, qty]) => ({ warehouseId, qty })).sort((a, b) => b.qty - a.qty),
       productId: p.id, sku: p.sku, name: p.name, unit: p.unit, status: p.status, trackExpiry: p.trackExpiry !== false,
       total: lots.reduce((a, l) => a + l.qty, 0),
       sellable: lots.filter(l => !(l.expiryDate && l.expiryDate < today)).reduce((a, l) => a + l.qty, 0),
