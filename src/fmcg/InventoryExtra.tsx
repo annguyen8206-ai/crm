@@ -1,7 +1,7 @@
 // Warehouse screen extras: purchase orders + reorder suggestions, warehouse list, stock transfers.
 import React, { useState } from 'react';
 import { Plus, Trash2, ShoppingCart, PackageCheck, XCircle, ArrowLeftRight, Printer, CheckCircle2 } from 'lucide-react';
-import { crm, type Warehouse, type PurchaseOrder, type ReorderRow, type LotView, type Product, type InventoryVoucher } from './api';
+import { crm, type Warehouse, type PurchaseOrder, type ReorderRow, type LotView, type Product, type InventoryVoucher, type QcStatus } from './api';
 import { ScanInput } from './ScanInput';
 import { printTransfer } from './printVoucher';
 import {
@@ -155,7 +155,8 @@ function PoModal({ preset, warehouses, notify, onClose, onDone }: { preset: Reor
 function ReceivePoModal({ po, notify, onClose, onDone }: { po: PurchaseOrder; notify: (m: string) => void; onClose: () => void; onDone: () => void }) {
   const products = useLoad(() => crm.products.list(), []);
   const left = po.lines.filter(l => l.receivedQty < l.qty);
-  const [rows, setRows] = useState(left.map(l => ({ productId: l.productId, qty: l.qty - l.receivedQty, lotNo: '', mfgDate: '', expiryDate: '', cost: l.cost || 0 })));
+  const [rows, setRows] = useState(left.map(l => ({ productId: l.productId, qty: l.qty - l.receivedQty, lotNo: '', mfgDate: '', expiryDate: '', cost: l.cost || 0, qcStatus: 'Đạt' as QcStatus, location: '' })));
+  const [head, setHead] = useState({ docRef: '', deliverer: '', qcBy: '', qcNote: '' });
   const [note, setNote] = useState('');
   const { busy, run } = useAction(notify);
   const set = (i: number, patch: Partial<(typeof rows)[number]>) => setRows(rs => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
@@ -164,8 +165,8 @@ function ReceivePoModal({ po, notify, onClose, onDone }: { po: PurchaseOrder; no
     const valid = rows.filter(r => r.qty > 0);
     if (!valid.length) return notify('Nhập số lượng nhận');
     const r = await run(() => crm.inventory.receivePo(po.id, {
-      note: note || undefined,
-      lines: valid.map(r => ({ productId: r.productId, qty: r.qty, lotNo: r.lotNo, mfgDate: r.mfgDate || undefined, expiryDate: r.expiryDate || undefined, cost: r.cost || undefined })),
+      note: note || undefined, docRef: head.docRef || undefined, deliverer: head.deliverer || undefined, qcBy: head.qcBy || undefined, qcNote: head.qcNote || undefined,
+      lines: valid.map(r => ({ productId: r.productId, qty: r.qty, lotNo: r.lotNo, mfgDate: r.mfgDate || undefined, expiryDate: r.expiryDate || undefined, cost: r.cost || undefined, qcStatus: r.qcStatus, location: r.location || undefined })),
     }));
     if (r) { notify(`Đã nhập kho ${r.voucher.code} cho ${po.code}`); onDone(); }
   };
@@ -173,6 +174,12 @@ function ReceivePoModal({ po, notify, onClose, onDone }: { po: PurchaseOrder; no
     <Modal open onClose={onClose} wide title={`Nhận hàng · ${po.code} · ${po.supplier}`}
       footer={<><Button variant="secondary" onClick={onClose}>Huỷ</Button><Button disabled={busy} onClick={save}><PackageCheck className="w-4 h-4" /> Lưu phiếu nhập</Button></>}>
       <div className="space-y-3">
+        <div className="grid sm:grid-cols-2 gap-3">
+          <Field label="Theo hoá đơn / phiếu giao số"><Input value={head.docRef} onChange={e => setHead(h => ({ ...h, docRef: e.target.value }))} /></Field>
+          <Field label="Người giao hàng"><Input value={head.deliverer} onChange={e => setHead(h => ({ ...h, deliverer: e.target.value }))} placeholder="Họ tên, biển số xe" /></Field>
+          <Field label="Người kiểm tra đầu vào (QC)"><Input value={head.qcBy} onChange={e => setHead(h => ({ ...h, qcBy: e.target.value }))} /></Field>
+          <Field label="Kết luận kiểm tra"><Input value={head.qcNote} onChange={e => setHead(h => ({ ...h, qcNote: e.target.value }))} placeholder="Bao bì, nhãn, COA…" /></Field>
+        </div>
         <p className="text-xs text-slate-500">Nhận thiếu thì chỉ nhập số thực nhận — đơn chuyển sang "Nhận một phần" và có thể nhận tiếp lần sau.</p>
         {rows.map((r, i) => {
           const l = po.lines.find(x => x.productId === r.productId)!;
@@ -186,6 +193,8 @@ function ReceivePoModal({ po, notify, onClose, onDone }: { po: PurchaseOrder; no
                 <Field label="Ngày SX"><Input type="date" max={today()} value={r.mfgDate} onChange={e => set(i, { mfgDate: e.target.value })} /></Field>
                 {exp ? <Field label="Hạn sử dụng" required><Input type="date" value={r.expiryDate} onChange={e => set(i, { expiryDate: e.target.value })} /></Field> : <div className="text-xs text-slate-400 self-center">Không theo dõi HSD</div>}
                 <Field label="Giá nhập / đv"><Input type="number" inputMode="numeric" min={0} value={r.cost || ''} onChange={e => set(i, { cost: Math.max(0, Number(e.target.value) || 0) })} /></Field>
+                <Field label="Kiểm tra đầu vào"><Select value={r.qcStatus} onChange={e => set(i, { qcStatus: e.target.value as QcStatus })}><option value="Đạt">Đạt — cho bán</option><option value="Chờ kiểm">Chờ kiểm (biệt trữ)</option><option value="Không đạt">Không đạt</option></Select></Field>
+                <Field label="Vị trí lưu"><Input value={r.location} onChange={e => set(i, { location: e.target.value.toUpperCase() })} placeholder="A-02-03" /></Field>
               </div>
             </div>
           );

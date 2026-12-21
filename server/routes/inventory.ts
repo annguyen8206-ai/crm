@@ -6,13 +6,26 @@ import { pageOf } from '../http-util';
 import {
   RECEIPT_REASONS, ISSUE_REASONS, StockError, receive, issueFromLot, stockSummary, lotView, nextVoucherCode,
   localDay, fefo, transferLot, warehouseList, whOf, reorderSuggestions, MAIN_WAREHOUSE,
-  type InventoryVoucher, type MoveType, type VoucherLine, type WarehouseRecord,
+  NONCONFORMING_ISSUES, QC_STATUSES, qcOf, setLotStatus, movementReport,
+  type InventoryVoucher, type MoveType, type VoucherLine, type WarehouseRecord, type QcStatus,
 } from '../inventory';
 
 const actor = (req: Request) => req.authUser?.name || 'Hệ thống';
 const isDate = (s: unknown) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
 const str = (v: unknown, max = 500) => (v == null ? undefined : String(v).trim().slice(0, max) || undefined);
 const posInt = (v: unknown) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n > 0 ? n : 0; };
+const qcIn = (v: unknown): QcStatus | undefined => (QC_STATUSES as readonly string[]).includes(String(v)) ? v as QcStatus : undefined;
+const loc = (v: unknown) => str(v, 40)?.toUpperCase();
+
+/** Header fields every voucher may carry (ISO forms: căn cứ chứng từ, người giao / nhận, bộ phận, tổ kiểm kê, kiểm tra đầu vào). */
+function voucherHeader(b: any): Partial<InventoryVoucher> {
+  const h: Partial<InventoryVoucher> = {
+    docRef: str(b.docRef, 120), docDate: isDate(b.docDate) ? b.docDate : undefined,
+    deliverer: str(b.deliverer, 120), receiver: str(b.receiver, 120), department: str(b.department, 120),
+    counters: str(b.counters, 300), qcBy: str(b.qcBy, 120), qcNote: str(b.qcNote, 1000),
+  };
+  return Object.fromEntries(Object.entries(h).filter(([, v]) => v !== undefined));
+}
 
 /** Run all lines or none: snapshot the inventory arrays, restore on error. */
 function atomically<T>(fn: () => T): T {
@@ -63,15 +76,22 @@ export function createReceipt(b: any, by: string, extra: Partial<InventoryVouche
     const lines: VoucherLine[] = input.map((l: any) => {
       const p = dbStore.products.find(x => x.id === l.productId)!;
       const cost = Number(l.cost) >= 0 && l.cost !== '' && l.cost != null ? Math.round(Number(l.cost)) : undefined;
+      const qcStatus = qcIn(l.qcStatus);
+      const location = loc(l.location);
+      const docQty = posInt(l.docQty) || undefined;
       const lot = receive(dbStore, {
         productId: p.id, lotNo: String(l.lotNo), qty: posInt(l.qty), mfgDate: isDate(l.mfgDate) ? l.mfgDate : undefined,
         expiryDate: p.trackExpiry !== false && isDate(l.expiryDate) ? l.expiryDate : undefined, cost,
-        type: reason, ref: code, by, note: str(b.partner, 200), warehouseId,
+        type: reason, ref: code, by, note: str(b.partner, 200), warehouseId, qcStatus, location,
       });
-      return { productId: p.id, sku: p.sku, name: p.name, lotId: lot.id, lotNo: lot.lotNo, expiryDate: lot.expiryDate, qty: posInt(l.qty), cost };
+      return {
+        productId: p.id, sku: p.sku, name: p.name, lotId: lot.id, lotNo: lot.lotNo, expiryDate: lot.expiryDate, qty: posInt(l.qty), cost,
+        ...(qcStatus ? { qcStatus } : {}), ...(location ? { location } : {}), ...(docQty ? { docQty } : {}),
+      };
     });
     const v: InventoryVoucher = {
       id: `iv-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, code, kind: 'in', reason, partner: str(b.partner, 200), note: str(b.note, 2000),
+      ...voucherHeader(b),
       lines, createdBy: by, createdAt: new Date().toISOString(), ...(warehouseId !== MAIN_WAREHOUSE ? { warehouseId } : {}), ...extra,
     };
     dbStore.inventoryVouchers.unshift(v);
@@ -115,6 +135,7 @@ export function registerInventoryRoutes(app: Express): void {
         units: rows.reduce((s, r) => s + r.total, 0),
         value: rows.reduce((s, r) => s + r.value, 0),
         nearExpiryLots: live.filter(l => l.status === 'Cận date').length,
+        heldLots: live.filter(l => l.qc !== 'Đạt').length,
         expiredLots: live.filter(l => l.status === 'Hết hạn').length,
         expiredUnits: live.filter(l => l.status === 'Hết hạn').reduce((s, l) => s + l.qty, 0),
       },
@@ -122,10 +143,10 @@ export function registerInventoryRoutes(app: Express): void {
   });
 
   app.get('/api/inventory/lots', requirePerm('canViewInventory'), (req, res) => {
-    const { productId, status, includeEmpty, warehouseId } = req.query as Record<string, string | undefined>;
+    const { productId, status, includeEmpty, warehouseId, qc } = req.query as Record<string, string | undefined>;
     const today = localDay();
     let rows = dbStore.lots
-      .filter(l => (includeEmpty === 'true' || l.qty > 0) && (!productId || l.productId === productId) && (!warehouseId || whOf(l) === warehouseId))
+      .filter(l => (includeEmpty === 'true' || l.qty > 0) && (!productId || l.productId === productId) && (!warehouseId || whOf(l) === warehouseId) && (!qc || qcOf(l) === qc))
       .sort(fefo)
       .map(l => lotView(dbStore, l, today));
     if (status) rows = rows.filter(l => l.status === status);
@@ -142,6 +163,33 @@ export function registerInventoryRoutes(app: Express): void {
       .map(o => ({ id: o.id, code: o.code, customerName: o.customerName, customerPhone: o.customerPhone, status: o.status, createdAt: o.createdAt,
         qty: (o.lotAllocations || []).filter(a => a.lotId === lot.id).reduce((s, a) => s + a.qty, 0) }));
     res.json({ lot: lotView(dbStore, lot), moves, orders });
+  });
+
+  /**
+   * Lot status & location (ISO: identification, status, non-conforming product, recall).
+   * Body: { qcStatus?: 'Chờ kiểm'|'Đạt'|'Tạm giữ'|'Không đạt', location?, note? }.
+   */
+  app.put('/api/inventory/lots/:id', requirePerm('canManageInventory'), (req, res) => {
+    const b = req.body || {};
+    if (b.qcStatus !== undefined && !qcIn(b.qcStatus)) return res.status(400).json({ error: 'Trạng thái lô không hợp lệ' });
+    try {
+      const lot = setLotStatus(dbStore, req.params.id, { qcStatus: qcIn(b.qcStatus), location: b.location === undefined ? undefined : String(b.location || ''), note: str(b.note, 500) }, actor(req));
+      res.json({ success: true, lot: lotView(dbStore, lot) });
+    } catch (e: any) {
+      res.status(e instanceof StockError ? 400 : 500).json({ error: e.message });
+    }
+  });
+
+  /** Stock movement report (nhập – xuất – tồn) for a period. Query: from, to (YYYY-MM-DD), warehouseId. */
+  app.get('/api/inventory/report', requirePerm('canViewInventory'), (req, res) => {
+    const today = localDay();
+    const to = isDate(req.query.to) ? String(req.query.to) : today;
+    const from = isDate(req.query.from) ? String(req.query.from) : `${to.slice(0, 7)}-01`;
+    if (from > to) return res.status(400).json({ error: 'Từ ngày phải trước đến ngày' });
+    const rows = movementReport(dbStore, from, to, str(req.query.warehouseId, 80));
+    const sum = (k: 'opening' | 'inQty' | 'outQty' | 'closing') => rows.reduce((s, r) => s + r[k], 0);
+    const val = (k: 'opening' | 'inQty' | 'outQty' | 'closing') => rows.reduce((s, r) => s + r[k] * r.cost, 0);
+    res.json({ from, to, rows, totals: { opening: sum('opening'), inQty: sum('inQty'), outQty: sum('outQty'), closing: sum('closing'), openingValue: val('opening'), closingValue: val('closing') } });
   });
 
   /** Stock card (thẻ kho). */
@@ -193,18 +241,27 @@ export function registerInventoryRoutes(app: Express): void {
     const reason = (ISSUE_REASONS.includes(b.reason) ? b.reason : 'Xuất khác') as MoveType;
     const input = Array.isArray(b.lines) ? b.lines : [];
     if (!input.length) return res.status(400).json({ error: 'Phiếu xuất cần ít nhất 1 dòng hàng' });
-    if (reason !== 'Xuất huỷ' && !str(b.note) && !str(b.partner)) return res.status(400).json({ error: 'Ghi rõ người nhận hoặc lý do xuất' });
+    if (reason !== 'Xuất huỷ' && !str(b.note) && !str(b.partner) && !str(b.receiver)) return res.status(400).json({ error: 'Ghi rõ người nhận hoặc lý do xuất' });
     const code = nextVoucherCode('PX', dbStore.inventoryVouchers.map(v => v.code));
     try {
       const voucher = atomically(() => {
+        let fromWh: string | undefined;
         const lines: VoucherLine[] = input.map((l: any, i: number) => {
           const qty = posInt(l.qty);
           if (!qty) throw new StockError(`Dòng ${i + 1}: số lượng phải > 0`);
-          const lot = issueFromLot(dbStore, String(l.lotId || ''), qty, reason, { ref: code, by: actor(req), note: str(b.note, 200) || str(b.partner, 200) });
+          const src = dbStore.lots.find(x => x.id === String(l.lotId || ''));
+          if (src && qcOf(src) !== 'Đạt' && !NONCONFORMING_ISSUES.includes(reason)) {
+            throw new StockError(`Dòng ${i + 1}: lô ${src.lotNo} (${src.sku}) đang "${qcOf(src)}" — chỉ được xuất huỷ hoặc trả nhà cung cấp`);
+          }
+          if (src) fromWh ||= whOf(src);
+          const lot = issueFromLot(dbStore, String(l.lotId || ''), qty, reason, { ref: code, by: actor(req), note: str(l.reason, 200) || str(b.note, 200) || str(b.partner, 200) });
           const p = dbStore.products.find(x => x.id === lot.productId);
-          return { productId: lot.productId, sku: lot.sku, name: p?.name || lot.sku, lotId: lot.id, lotNo: lot.lotNo, expiryDate: lot.expiryDate, qty };
+          return { productId: lot.productId, sku: lot.sku, name: p?.name || lot.sku, lotId: lot.id, lotNo: lot.lotNo, expiryDate: lot.expiryDate, qty, cost: lot.cost ?? p?.cost, ...(str(l.reason, 200) ? { reason: str(l.reason, 200) } : {}) };
         });
-        const v: InventoryVoucher = { id: `iv-${Date.now()}`, code, kind: 'out', reason, partner: str(b.partner, 200), note: str(b.note, 2000), lines, createdBy: actor(req), createdAt: new Date().toISOString() };
+        const v: InventoryVoucher = {
+          id: `iv-${Date.now()}`, code, kind: 'out', reason, partner: str(b.partner, 200), note: str(b.note, 2000), ...voucherHeader(b), lines,
+          ...(fromWh && fromWh !== MAIN_WAREHOUSE ? { warehouseId: fromWh } : {}), createdBy: actor(req), createdAt: new Date().toISOString(),
+        };
         dbStore.inventoryVouchers.unshift(v);
         return v;
       });
@@ -224,18 +281,29 @@ export function registerInventoryRoutes(app: Express): void {
     try {
       const voucher = atomically(() => {
         const lines: VoucherLine[] = [];
+        const seen = new Set<string>();
+        let countWh: string | undefined;
         for (const [i, l] of input.entries()) {
           const lot = dbStore.lots.find(x => x.id === l?.lotId);
           if (!lot) throw new StockError(`Dòng ${i + 1}: không tìm thấy lô`);
+          if (seen.has(lot.id)) throw new StockError(`Dòng ${i + 1}: lô ${lot.lotNo} (${lot.sku}) bị nhập hai lần`);
+          seen.add(lot.id);
+          countWh ||= whOf(lot);
           const actual = Math.round(Number(l.actualQty));
           if (!Number.isFinite(actual) || actual < 0) throw new StockError(`Dòng ${i + 1} (${lot.lotNo}): số thực tế không hợp lệ`);
           const diff = actual - lot.qty;
+          const why = str(l.reason, 200);
           const p = dbStore.products.find(x => x.id === lot.productId);
-          lines.push({ productId: lot.productId, sku: lot.sku, name: p?.name || lot.sku, lotId: lot.id, lotNo: lot.lotNo, expiryDate: lot.expiryDate, qty: diff, systemQty: lot.qty });
-          if (diff > 0) receive(dbStore, { productId: lot.productId, lotNo: lot.lotNo, qty: diff, type: 'Điều chỉnh kiểm kê', ref: code, by: actor(req), note: str(b.note, 200), warehouseId: lot.warehouseId });
-          if (diff < 0) issueFromLot(dbStore, lot.id, -diff, 'Điều chỉnh kiểm kê', { ref: code, by: actor(req), note: str(b.note, 200) });
+          // Every counted lot is recorded (the count sheet), not only the ones that differ.
+          lines.push({ productId: lot.productId, sku: lot.sku, name: p?.name || lot.sku, lotId: lot.id, lotNo: lot.lotNo, expiryDate: lot.expiryDate, qty: diff, systemQty: lot.qty, actualQty: actual, cost: lot.cost ?? p?.cost, ...(why ? { reason: why } : {}) });
+          const note = why || str(b.note, 200);
+          if (diff > 0) receive(dbStore, { productId: lot.productId, lotNo: lot.lotNo, qty: diff, type: 'Điều chỉnh kiểm kê', ref: code, by: actor(req), note, warehouseId: lot.warehouseId });
+          if (diff < 0) issueFromLot(dbStore, lot.id, -diff, 'Điều chỉnh kiểm kê', { ref: code, by: actor(req), note });
         }
-        const v: InventoryVoucher = { id: `iv-${Date.now()}`, code, kind: 'count', reason: 'Điều chỉnh kiểm kê', note: str(b.note, 2000), lines, createdBy: actor(req), createdAt: new Date().toISOString() };
+        const v: InventoryVoucher = {
+          id: `iv-${Date.now()}`, code, kind: 'count', reason: 'Điều chỉnh kiểm kê', note: str(b.note, 2000), ...voucherHeader(b), lines,
+          ...(countWh && countWh !== MAIN_WAREHOUSE ? { warehouseId: countWh } : {}), createdBy: actor(req), createdAt: new Date().toISOString(),
+        };
         dbStore.inventoryVouchers.unshift(v);
         return v;
       });
@@ -377,6 +445,7 @@ export function registerInventoryRoutes(app: Express): void {
     }
     try {
       const voucher = createReceipt({
+        ...voucherHeader(req.body || {}),
         reason: 'Nhập mua', partner: po.supplier, warehouseId: po.warehouseId, note: str(req.body?.note, 2000) || `Nhận hàng ${po.code}`,
         lines: input.map((l: any) => ({ ...l, cost: l.cost ?? po.lines.find(x => x.productId === l.productId)?.cost })),
       }, actor(req), { purchaseOrderId: po.id });

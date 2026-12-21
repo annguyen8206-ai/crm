@@ -14,7 +14,7 @@ Express phục vụ cả API (`/api/*`) lẫn giao diện (Vite build).
 | Sản phẩm | Danh mục, giá theo từng kênh, chu kỳ mua lại |
 | Hồ sơ sản phẩm | Hồ sơ tự công bố, phiếu kiểm nghiệm (theo lô), giấy chứng nhận — file PDF/ảnh, ngày hiệu lực, cảnh báo sắp hết / hết hiệu lực |
 | Hoa hồng | Chính sách bậc theo doanh số (từng đơn hoặc tổng tháng), chỉ ghi nhận khi đơn thanh toán đủ 100%, kế toán chi & chốt số |
-| Kho | Nhiều kho, tồn theo **lô + hạn sử dụng**, xuất FEFO, phiếu nhập/xuất/kiểm kê/chuyển kho, thẻ kho, truy vết lô, tồn tối thiểu, đơn đặt hàng NCC |
+| Kho | Nhiều kho, tồn theo **lô + hạn sử dụng**, xuất FEFO, phiếu nhập/xuất/kiểm kê/chuyển kho, thẻ kho, truy vết lô, tồn tối thiểu, đơn đặt hàng NCC. Theo ISO 9001 / 22000: trạng thái chất lượng lô (Chờ kiểm / Đạt / Tạm giữ / Không đạt — chỉ lô Đạt được bán), vị trí lưu kho, thu hồi lô, kiểm tra đầu vào khi nhập, kiểm kê toàn kho có nguyên nhân chênh lệch, báo cáo nhập – xuất – tồn, in phiếu mẫu 01-VT / 02-VT / 05-VT |
 | Báo cáo | Lãi gộp theo sản phẩm / khách / nhân viên / tháng (giá vốn theo lô thực xuất) |
 | Kinh doanh | Tuyến viếng thăm, check-in GPS, thu nợ tại điểm bán, KPI & chỉ tiêu |
 | Marketing / Loyalty | Phân khúc, chiến dịch ZNS/SMS, hạng hội viên, tích & đổi điểm, nhắc mua lại |

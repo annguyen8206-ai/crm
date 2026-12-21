@@ -6,7 +6,7 @@ import { scopeList } from '../branch-scope';
 import { receivables } from '../commerce';
 import { PRICE_TIERS, PRICE_TIER_LABELS } from '../commerce-types';
 import { recordAudit } from '../audit';
-import { fefo, lotView, localDay } from '../inventory';
+import { fefo, lotView, localDay, warehouseList, whOf } from '../inventory';
 
 /**
  * Excel-ready CSV exports (UTF-8 with BOM so Excel shows Vietnamese correctly).
@@ -105,10 +105,11 @@ export function buildExport(kind: Kind, req: Pick<Request, 'authUser'> & { query
       const day = localDay();
       const rows = dbStore.lots.filter(l => l.qty > 0).sort(fefo).map(l => lotView(dbStore, l, day));
       return {
-        header: ['SKU', 'Sản phẩm', 'ĐVT', 'Số lô', 'Ngày SX', 'Hạn sử dụng', 'Còn (ngày)', 'Tình trạng', 'Tồn', 'Giá vốn / đv', 'Giá trị tồn', 'Ngày nhập'],
+        header: ['SKU', 'Sản phẩm', 'ĐVT', 'Số lô', 'Ngày SX', 'Hạn sử dụng', 'Còn (ngày)', 'Tình trạng', 'Tồn', 'Giá vốn / đv', 'Giá trị tồn', 'Ngày nhập', 'Trạng thái chất lượng', 'Kho', 'Vị trí'],
         rows: rows.map(l => {
           const cost = l.cost ?? dbStore.products.find(p => p.id === l.productId)?.cost;
-          return [l.sku, l.name, l.unit, l.lotNo, fmt(l.mfgDate), fmt(l.expiryDate), l.daysLeft ?? '', l.status, l.qty, cost, cost != null ? cost * l.qty : undefined, fmt(l.receivedAt)];
+          const wh = warehouseList(dbStore.collections).find(w => w.id === whOf(l))?.name || whOf(l);
+          return [l.sku, l.name, l.unit, l.lotNo, fmt(l.mfgDate), fmt(l.expiryDate), l.daysLeft ?? '', l.status, l.qty, cost, cost != null ? cost * l.qty : undefined, fmt(l.receivedAt), l.qc, wh, l.location || ''];
         }),
       };
     }

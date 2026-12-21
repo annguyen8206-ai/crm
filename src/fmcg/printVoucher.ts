@@ -66,15 +66,103 @@ ${v.note ? `<div class="note"><b>Ghi chú:</b> ${esc(v.note)}</div>` : ''}
 </body></html>`;
 }
 
-/** Fetch the print data and open the browser print dialog. Call it inside the click handler (popup blockers). */
-export async function printTransfer(voucherId: string): Promise<void> {
-  const w = window.open('', '_blank', 'width=960,height=1100');
+const PRINT_CSS = `
+  @page { size: A4; margin: 12mm }
+  * { box-sizing: border-box }
+  body { font-family: "Times New Roman", Arial, sans-serif; font-size: 13px; color: #000; margin: 0 }
+  .top { display: flex; justify-content: space-between; gap: 16px }
+  h1 { text-align: center; font-size: 19px; margin: 14px 0 2px }
+  .sub { text-align: center; margin-bottom: 10px }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px }
+  th, td { border: 1px solid #333; padding: 4px 6px; vertical-align: top }
+  th { background: #f1f1f1; font-size: 12px }
+  .c { text-align: center } .r { text-align: right; white-space: nowrap } .b td { font-weight: bold }
+  .info td { border: none; padding: 2px 0 }
+  .sign { display: grid; text-align: center; margin-top: 18px }
+  .sign div { min-height: 100px } .sign i { font-size: 11px }
+  .note { margin-top: 8px }
+  @media screen { body { padding: 24px; max-width: 980px; margin: auto } }`;
+
+const n = (v?: number) => (v == null ? '' : v.toLocaleString('vi-VN'));
+
+/**
+ * Goods receipt (01-VT), goods issue (02-VT) and stock-count minutes (05-VT)
+ * — the warehouse records an ISO 9001 / 22000 audit asks to see, signed on paper.
+ */
+export function renderVoucherHtml(d: VoucherPrintData): string {
+  const v = d.voucher;
+  if (v.kind === 'transfer') return renderTransferHtml(d);
+  const at = new Date(v.createdAt);
+  const wh = d.from || d.to;
+  const whLine = wh ? `<b>${esc(wh.name)}</b>${wh.address ? ` — ${esc(wh.address)}` : ''}` : 'Kho chính';
+  const unit = (id: string) => esc(d.units[id] || '');
+  const form = v.kind === 'in' ? { no: '01-VT', title: 'PHIẾU NHẬP KHO' } : v.kind === 'out' ? { no: '02-VT', title: 'PHIẾU XUẤT KHO' } : { no: '05-VT', title: 'BIÊN BẢN KIỂM KÊ VẬT TƯ, HÀNG HOÁ' };
+  let info = '';
+  let table = '';
+  let signs: string[] = [];
+  if (v.kind === 'in') {
+    info = `
+  <tr><td style="width:210px">Họ tên người giao hàng:</td><td>${blank(v.deliverer)}</td></tr>
+  <tr><td>Nhà cung cấp / nguồn:</td><td>${blank(v.partner)} · Loại nhập: ${esc(v.reason)}</td></tr>
+  <tr><td>Theo chứng từ số:</td><td>${blank(v.docRef)}${v.docDate ? ` ngày ${dmy(v.docDate)}` : ''}</td></tr>
+  <tr><td>Nhập tại kho:</td><td>${whLine}</td></tr>`;
+    const total = v.lines.reduce((s, l) => s + l.qty * (l.cost || 0), 0);
+    table = `<table><thead><tr><th rowspan="2">STT</th><th rowspan="2">Tên sản phẩm, hàng hoá</th><th rowspan="2">Mã số</th><th rowspan="2">Số lô</th><th rowspan="2">HSD</th><th rowspan="2">ĐVT</th><th colspan="2">Số lượng</th><th rowspan="2">Đơn giá</th><th rowspan="2">Thành tiền</th><th rowspan="2">KT đầu vào / vị trí</th></tr>
+  <tr><th>Theo chứng từ</th><th>Thực nhập</th></tr></thead><tbody>
+  ${v.lines.map((l, i) => `<tr><td class="c">${i + 1}</td><td>${esc(l.name)}</td><td class="c">${esc(l.sku)}</td><td class="c">${esc(l.lotNo)}</td><td class="c">${l.expiryDate ? dmy(l.expiryDate) : '—'}</td><td class="c">${unit(l.productId)}</td><td class="r">${n(l.docQty ?? l.qty)}</td><td class="r">${n(l.qty)}</td><td class="r">${n(l.cost)}</td><td class="r">${l.cost != null ? n(l.cost * l.qty) : ''}</td><td class="c">${esc(l.qcStatus || 'Đạt')}${l.location ? ` · ${esc(l.location)}` : ''}</td></tr>`).join('')}
+  <tr class="b"><td colspan="7" class="r">Cộng</td><td class="r">${n(v.lines.reduce((s, l) => s + l.qty, 0))}</td><td></td><td class="r">${n(total)}</td><td></td></tr></tbody></table>
+  ${v.qcBy || v.qcNote ? `<div class="note"><b>Kiểm tra chất lượng đầu vào:</b> ${esc(v.qcBy || '')}${v.qcNote ? ` — ${esc(v.qcNote)}` : ''}</div>` : ''}`;
+    signs = ['Người lập phiếu', 'Người giao hàng', 'Thủ kho', 'Kế toán trưởng'];
+  } else if (v.kind === 'out') {
+    info = `
+  <tr><td style="width:210px">Họ tên người nhận hàng:</td><td>${blank(v.receiver || v.partner)}${v.department ? ` · Bộ phận: ${esc(v.department)}` : ''}</td></tr>
+  <tr><td>Lý do xuất kho:</td><td>${esc(v.reason)}${v.note ? ` — ${esc(v.note)}` : ''}</td></tr>
+  <tr><td>Theo chứng từ / quyết định số:</td><td>${blank(v.docRef)}${v.docDate ? ` ngày ${dmy(v.docDate)}` : ''}</td></tr>
+  <tr><td>Xuất tại kho:</td><td>${whLine}</td></tr>`;
+    table = `<table><thead><tr><th rowspan="2">STT</th><th rowspan="2">Tên sản phẩm, hàng hoá</th><th rowspan="2">Mã số</th><th rowspan="2">Số lô</th><th rowspan="2">HSD</th><th rowspan="2">ĐVT</th><th colspan="2">Số lượng</th><th rowspan="2">Đơn giá</th><th rowspan="2">Thành tiền</th></tr>
+  <tr><th>Yêu cầu</th><th>Thực xuất</th></tr></thead><tbody>
+  ${v.lines.map((l, i) => `<tr><td class="c">${i + 1}</td><td>${esc(l.name)}${l.reason ? `<br><i>${esc(l.reason)}</i>` : ''}</td><td class="c">${esc(l.sku)}</td><td class="c">${esc(l.lotNo)}</td><td class="c">${l.expiryDate ? dmy(l.expiryDate) : '—'}</td><td class="c">${unit(l.productId)}</td><td class="r">${n(l.qty)}</td><td class="r">${n(l.qty)}</td><td class="r">${n(l.cost)}</td><td class="r">${l.cost != null ? n(l.cost * l.qty) : ''}</td></tr>`).join('')}
+  <tr class="b"><td colspan="7" class="r">Cộng</td><td class="r">${n(v.lines.reduce((s, l) => s + l.qty, 0))}</td><td></td><td class="r">${n(v.lines.reduce((s, l) => s + l.qty * (l.cost || 0), 0))}</td></tr></tbody></table>`;
+    signs = v.reason === 'Xuất huỷ' ? ['Người lập phiếu', 'Hội đồng huỷ', 'Thủ kho', 'Giám đốc'] : ['Người lập phiếu', 'Người nhận hàng', 'Thủ kho', 'Kế toán trưởng'];
+  } else {
+    info = `
+  <tr><td style="width:210px">Thời điểm kiểm kê:</td><td>${String(at.getHours()).padStart(2, '0')} giờ ${String(at.getMinutes()).padStart(2, '0')} ngày ${dmy(v.createdAt)}</td></tr>
+  <tr><td>Căn cứ quyết định số:</td><td>${blank(v.docRef)}${v.docDate ? ` ngày ${dmy(v.docDate)}` : ''}</td></tr>
+  <tr><td>Ban kiểm kê gồm:</td><td>${blank(v.counters)}</td></tr>
+  <tr><td>Kho kiểm kê:</td><td>${whLine}</td></tr>`;
+    const diffV = (l: typeof v.lines[number]) => l.qty * (l.cost || 0);
+    table = `<table><thead><tr><th rowspan="2">STT</th><th rowspan="2">Tên sản phẩm, hàng hoá</th><th rowspan="2">Mã số</th><th rowspan="2">Số lô</th><th rowspan="2">HSD</th><th rowspan="2">ĐVT</th><th rowspan="2">Theo sổ sách</th><th rowspan="2">Theo kiểm kê</th><th colspan="2">Chênh lệch</th><th rowspan="2">Giá trị chênh lệch</th><th rowspan="2">Nguyên nhân / xử lý</th></tr>
+  <tr><th>Thừa</th><th>Thiếu</th></tr></thead><tbody>
+  ${v.lines.map((l, i) => `<tr><td class="c">${i + 1}</td><td>${esc(l.name)}</td><td class="c">${esc(l.sku)}</td><td class="c">${esc(l.lotNo)}</td><td class="c">${l.expiryDate ? dmy(l.expiryDate) : '—'}</td><td class="c">${unit(l.productId)}</td><td class="r">${n(l.systemQty)}</td><td class="r">${n(l.actualQty ?? (l.systemQty ?? 0) + l.qty)}</td><td class="r">${l.qty > 0 ? n(l.qty) : ''}</td><td class="r">${l.qty < 0 ? n(-l.qty) : ''}</td><td class="r">${l.qty && l.cost != null ? n(diffV(l)) : ''}</td><td>${esc(l.reason || '')}</td></tr>`).join('')}
+  <tr class="b"><td colspan="8" class="r">Cộng</td><td class="r">${n(v.lines.filter(l => l.qty > 0).reduce((s, l) => s + l.qty, 0))}</td><td class="r">${n(-v.lines.filter(l => l.qty < 0).reduce((s, l) => s + l.qty, 0))}</td><td class="r">${n(v.lines.reduce((s, l) => s + diffV(l), 0))}</td><td></td></tr></tbody></table>
+  <div class="note"><b>Ý kiến giải quyết số chênh lệch:</b> ${esc(v.note || '……………………………………………………………………………………')}</div>`;
+    signs = ['Thủ kho', 'Thành viên ban kiểm kê', 'Kế toán trưởng', 'Trưởng ban kiểm kê'];
+  }
+  return `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>${form.title} ${esc(v.code)}</title><style>${PRINT_CSS}</style></head><body>
+<div class="top">
+  <div><b>${esc(d.seller.name)}</b><br>${d.seller.address ? `${esc(d.seller.address)}<br>` : ''}${d.seller.taxCode ? `MST: ${esc(d.seller.taxCode)}` : ''}</div>
+  <div style="text-align:right">Mẫu số <b>${form.no}</b><br>Số: <b>${esc(v.code)}</b></div>
+</div>
+<h1>${form.title}</h1>
+<div class="sub">Ngày ${at.getDate()} tháng ${at.getMonth() + 1} năm ${at.getFullYear()}</div>
+<table class="info">${info}</table>
+${table}
+${v.kind !== 'count' && v.note ? `<div class="note"><b>Ghi chú:</b> ${esc(v.note)}</div>` : ''}
+<div class="sign" style="grid-template-columns: repeat(${signs.length}, 1fr)">
+  ${signs.map((s, i) => `<div><b>${s}</b><br><i>(Ký, ghi rõ họ tên)</i>${i === 0 ? `<br><br><br><br>${esc(v.createdBy || '')}` : ''}</div>`).join('')}
+</div>
+</body></html>`;
+}
+
+/** Print any voucher (PN / PX / KK / CK) in its own form. Call inside the click handler (popup blockers). */
+export async function printVoucher(voucherId: string): Promise<void> {
+  const w = window.open('', '_blank', 'width=1000,height=1100');
   if (!w) throw new Error('Trình duyệt đã chặn cửa sổ in — hãy cho phép popup cho trang này');
   w.document.write('<p style="font-family:sans-serif;padding:24px">Đang chuẩn bị bản in…</p>');
   try {
     const data = await crm.inventory.voucherPrint(voucherId);
     w.document.open();
-    w.document.write(renderTransferHtml(data));
+    w.document.write(renderVoucherHtml(data));
     w.document.close();
     w.focus();
     setTimeout(() => w.print(), 300);
@@ -83,3 +171,17 @@ export async function printTransfer(voucherId: string): Promise<void> {
     throw e;
   }
 }
+
+/** Print arbitrary report HTML (already escaped) in a new window. */
+export function printHtml(title: string, body: string): void {
+  const w = window.open('', '_blank', 'width=1100,height=1000');
+  if (!w) throw new Error('Trình duyệt đã chặn cửa sổ in — hãy cho phép popup cho trang này');
+  w.document.write(`<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${PRINT_CSS}</style></head><body>${body}</body></html>`);
+  w.document.close();
+  w.focus();
+  setTimeout(() => w.print(), 300);
+}
+export { esc as escapeHtml, dmy as fmtDmy };
+
+/** Transfer vouchers print as the internal transfer note (same flow as printVoucher). */
+export const printTransfer = printVoucher;

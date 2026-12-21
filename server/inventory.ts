@@ -16,7 +16,7 @@ import { dayOf, codeDay } from './dates';
 
 export type MoveType =
   | 'Nhập mua' | 'Nhập trả hàng' | 'Nhập khác' | 'Tồn đầu kỳ'
-  | 'Xuất bán' | 'Xuất huỷ' | 'Xuất mẫu / tặng' | 'Xuất khác'
+  | 'Xuất bán' | 'Xuất huỷ' | 'Xuất mẫu / tặng' | 'Xuất trả NCC' | 'Xuất khác'
   | 'Hoàn kho huỷ đơn' | 'Điều chỉnh kiểm kê'
   | 'Xuất chuyển kho' | 'Nhập chuyển kho';
 
@@ -33,7 +33,9 @@ export function warehouseList(collections: Record<string, unknown[]>): Warehouse
 }
 
 export const RECEIPT_REASONS: MoveType[] = ['Nhập mua', 'Nhập trả hàng', 'Nhập khác'];
-export const ISSUE_REASONS: MoveType[] = ['Xuất huỷ', 'Xuất mẫu / tặng', 'Xuất khác'];
+export const ISSUE_REASONS: MoveType[] = ['Xuất huỷ', 'Xuất mẫu / tặng', 'Xuất trả NCC', 'Xuất khác'];
+/** Issues allowed from a lot that QC has not released (non-conforming goods only leave to be destroyed or returned). */
+export const NONCONFORMING_ISSUES: MoveType[] = ['Xuất huỷ', 'Xuất trả NCC'];
 
 export interface LotRecord {
   id: string;
@@ -46,7 +48,20 @@ export interface LotRecord {
   receivedAt: string;      // ISO
   cost?: number;           // unit cost of this lot
   warehouseId?: string;    // undefined = MAIN_WAREHOUSE
+  /** Quality status (ISO 9001 §8.6/8.7, ISO 22000 §8.9): only 'Đạt' lots may be sold. Undefined = 'Đạt' (data before QC tracking). */
+  qcStatus?: QcStatus;
+  /** Storage location / bin (vị trí kệ – ô), e.g. "A-02-03". */
+  location?: string;
+  /** History of status / location changes, newest last. */
+  statusLog?: Array<{ at: string; by?: string; from?: QcStatus; to?: QcStatus; location?: string; note?: string }>;
 }
+
+/** Lot quality status: incoming inspection (chờ kiểm), released (đạt), on hold / recalled (tạm giữ), rejected (không đạt). */
+export const QC_STATUSES = ['Chờ kiểm', 'Đạt', 'Tạm giữ', 'Không đạt'] as const;
+export type QcStatus = typeof QC_STATUSES[number];
+export const qcOf = (l: Pick<LotRecord, 'qcStatus'>): QcStatus => l.qcStatus || 'Đạt';
+/** May this lot be sold / issued to customers today? In stock, released by QC, not expired. */
+export const isUsable = (l: LotRecord, today: string) => l.qty > 0 && qcOf(l) === 'Đạt' && !(l.expiryDate && l.expiryDate < today);
 
 export interface StockMove {
   id: string;
@@ -65,7 +80,15 @@ export interface StockMove {
   warehouseId?: string;
 }
 
-export interface VoucherLine { productId: string; sku: string; name: string; lotId: string; lotNo: string; expiryDate?: string; qty: number; cost?: number; systemQty?: number }
+export interface VoucherLine {
+  productId: string; sku: string; name: string; lotId: string; lotNo: string; expiryDate?: string; qty: number; cost?: number;
+  systemQty?: number;       // count: book quantity
+  actualQty?: number;       // count: counted quantity
+  reason?: string;          // count: cause of the difference; issue: per-line note
+  qcStatus?: QcStatus;      // receipt: result of the incoming inspection
+  location?: string;        // receipt: where it was put away
+  docQty?: number;          // receipt: quantity on the supplier's document (theo chứng từ)
+}
 export interface InventoryVoucher {
   id: string;
   code: string;            // PN-261118-01 (nhập), PX-… (xuất), KK-… (kiểm kê), CK-… (chuyển kho)
@@ -78,6 +101,17 @@ export interface InventoryVoucher {
   note?: string;
   /** Transfer only: who carries the goods — printed on the internal transfer note (phiếu xuất kho kiêm vận chuyển nội bộ). */
   transport?: { order?: string; driver?: string; driverPhone?: string; vehicle?: string; receiver?: string };
+  /** Supplier invoice / delivery note / decision number the voucher is based on (căn cứ chứng từ số). */
+  docRef?: string;
+  docDate?: string;
+  /** Receipt: who delivered the goods; issue: who took them; count: count team. */
+  deliverer?: string;
+  receiver?: string;
+  department?: string;
+  counters?: string;
+  /** Receipt: who did the incoming inspection, and their conclusion. */
+  qcBy?: string;
+  qcNote?: string;
   lines: VoucherLine[];
   createdBy?: string;
   createdAt: string;
@@ -119,7 +153,7 @@ export function productTotal(store: InventoryStore, productId: string): number {
 }
 /** Quantity that may be sold today (not expired), optionally in one warehouse. */
 export function sellableQty(store: InventoryStore, productId: string, today = localDay(), warehouseId?: string): number {
-  return store.lots.filter(l => l.productId === productId && l.qty > 0 && !(l.expiryDate && l.expiryDate < today) && (!warehouseId || whOf(l) === warehouseId))
+  return store.lots.filter(l => l.productId === productId && isUsable(l, today) && (!warehouseId || whOf(l) === warehouseId))
     .reduce((s, l) => s + l.qty, 0);
 }
 function syncProductStock(store: InventoryStore, productId: string): number {
@@ -144,6 +178,8 @@ function move(store: InventoryStore, lot: LotRecord, type: MoveType, qty: number
 export function receive(store: InventoryStore, input: {
   productId: string; lotNo: string; qty: number; mfgDate?: string; expiryDate?: string; cost?: number;
   type: MoveType; ref?: string; by?: string; note?: string; at?: string; warehouseId?: string;
+  /** Quality status of a NEW lot (an existing lot keeps its own); location fills an empty one. */
+  qcStatus?: QcStatus; location?: string;
 }): LotRecord {
   const p = store.products.find(x => x.id === input.productId);
   if (!p) throw new Error(`Không tìm thấy sản phẩm ${input.productId}`);
@@ -160,6 +196,8 @@ export function receive(store: InventoryStore, input: {
       id: uid('lot'), productId: p.id, sku: p.sku, lotNo, mfgDate: input.mfgDate, expiryDate: input.expiryDate ?? sameNo?.expiryDate,
       qty: 0, receivedAt: input.at || new Date().toISOString(), cost: input.cost,
       ...(wh !== MAIN_WAREHOUSE ? { warehouseId: wh } : {}),
+      ...(input.qcStatus && input.qcStatus !== 'Đạt' ? { qcStatus: input.qcStatus } : {}),
+      ...(input.location ? { location: input.location } : {}),
     };
     store.lots.push(lot);
   } else if (input.cost != null && input.qty > 0) {
@@ -167,6 +205,12 @@ export function receive(store: InventoryStore, input: {
     const before = Math.max(0, lot.qty);
     lot.cost = lot.cost == null ? input.cost : Math.round((lot.cost * before + input.cost * input.qty) / (before + input.qty));
   }
+  if (!lot.location && input.location) lot.location = input.location;
+  // More goods arriving into a released lot while they still await inspection: hold the whole lot.
+  if (input.qcStatus && input.qcStatus !== 'Đạt' && qcOf(lot) === 'Đạt' && lot.qty > 0) {
+    (lot.statusLog ||= []).push({ at: new Date().toISOString(), by: input.by, from: 'Đạt', to: input.qcStatus, note: `Nhập thêm ${input.qty} chờ kiểm (${input.ref || ''})` });
+    lot.qcStatus = input.qcStatus;
+  } else if (input.qcStatus && input.qcStatus !== 'Đạt' && lot.qty <= 0) lot.qcStatus = input.qcStatus;
   lot.qty += input.qty;
   move(store, lot, input.type, input.qty, input);
   return lot;
@@ -191,7 +235,7 @@ export function planFefo(store: InventoryStore, needs: Map<string, number>, toda
   for (const [productId, need] of needs) {
     let left = need;
     const lots = store.lots
-      .filter(l => l.productId === productId && l.qty > 0 && !(l.expiryDate && l.expiryDate < today) && (!warehouseId || whOf(l) === warehouseId))
+      .filter(l => l.productId === productId && isUsable(l, today) && (!warehouseId || whOf(l) === warehouseId))
       .sort(fefo);
     for (const lot of lots) {
       if (left <= 0) break;
@@ -203,7 +247,8 @@ export function planFefo(store: InventoryStore, needs: Map<string, number>, toda
     if (left > 0) {
       const p = store.products.find(x => x.id === productId);
       const elsewhere = warehouseId ? sellableQty(store, productId, today) - (need - left) : 0;
-      short.push(`${p?.sku || productId} cần ${need}, còn ${need - left} hàng còn hạn${elsewhere > 0 ? ` trong kho này (kho khác còn ${elsewhere})` : ''}`);
+      const held = store.lots.filter(l => l.productId === productId && l.qty > 0 && qcOf(l) !== 'Đạt' && (!warehouseId || whOf(l) === warehouseId)).reduce((s, l) => s + l.qty, 0);
+      short.push(`${p?.sku || productId} cần ${need}, còn ${need - left} hàng còn hạn${elsewhere > 0 ? ` trong kho này (kho khác còn ${elsewhere})` : ''}${held ? ` · ${held} đang chờ kiểm / tạm giữ` : ''}`);
     }
   }
   if (short.length) throw new StockError(`Không đủ hàng: ${short.join('; ')}`);
@@ -295,7 +340,7 @@ export function transferLot(store: InventoryStore, lotId: string, qty: number, t
   issueFromLot(store, lotId, qty, 'Xuất chuyển kho', m);
   const to = receive(store, {
     productId: from.productId, lotNo: from.lotNo, qty, mfgDate: from.mfgDate, expiryDate: from.expiryDate, cost: from.cost,
-    type: 'Nhập chuyển kho', warehouseId: toWarehouseId, ...m, at: undefined,
+    type: 'Nhập chuyển kho', warehouseId: toWarehouseId, ...m, at: undefined, qcStatus: qcOf(from),
   });
   return { from, to };
 }
@@ -332,8 +377,10 @@ export function stockSummary(store: InventoryStore, today = localDay(), warehous
       byWarehouse: [...perWh].map(([warehouseId, qty]) => ({ warehouseId, qty })).sort((a, b) => b.qty - a.qty),
       productId: p.id, sku: p.sku, name: p.name, unit: p.unit, status: p.status, trackExpiry: p.trackExpiry !== false,
       total: lots.reduce((a, l) => a + l.qty, 0),
-      sellable: lots.filter(l => !(l.expiryDate && l.expiryDate < today)).reduce((a, l) => a + l.qty, 0),
+      sellable: lots.filter(l => isUsable(l, today)).reduce((a, l) => a + l.qty, 0),
       nearExpiry: by('Cận date'), expired: by('Hết hạn'),
+      /** Units not sellable because of QC: awaiting inspection, on hold, rejected. */
+      held: lots.filter(l => qcOf(l) !== 'Đạt').reduce((a, l) => a + l.qty, 0),
       lotCount: lots.length,
       nextExpiry: dated[0]?.expiryDate,
       value: lots.reduce((a, l) => a + l.qty * (l.cost ?? p.cost ?? 0), 0),
@@ -371,7 +418,57 @@ export function lotView(store: InventoryStore, lot: LotRecord, today = localDay(
     ...lot, name: p?.name || lot.sku, unit: p?.unit || '',
     daysLeft: lot.expiryDate ? daysUntil(lot.expiryDate, today) : null,
     status: expiryStatus(lot, today, warnDaysOf(p)),
+    qc: qcOf(lot),
   };
+}
+
+/** Change a lot's quality status and/or storage location, keeping the history (ISO: identification & status). */
+export function setLotStatus(store: InventoryStore, lotId: string, patch: { qcStatus?: QcStatus; location?: string; note?: string }, by?: string): LotRecord {
+  const lot = store.lots.find(l => l.id === lotId);
+  if (!lot) throw new StockError('Không tìm thấy lô hàng');
+  const from = qcOf(lot);
+  const to = patch.qcStatus && QC_STATUSES.includes(patch.qcStatus) ? patch.qcStatus : from;
+  const location = patch.location !== undefined ? patch.location.trim().toUpperCase().slice(0, 40) : lot.location;
+  if (to === from && (location || '') === (lot.location || '') && !patch.note) return lot;
+  if (to !== from && to !== 'Đạt' && !patch.note) throw new StockError('Ghi rõ lý do khi chuyển lô sang ' + to);
+  (lot.statusLog ||= []).push({ at: new Date().toISOString(), by, ...(to !== from ? { from, to } : {}), ...(location !== lot.location ? { location: location || '' } : {}), note: patch.note });
+  if (to === 'Đạt') delete lot.qcStatus; else lot.qcStatus = to;
+  if (location) lot.location = location; else delete lot.location;
+  return lot;
+}
+
+/**
+ * Stock movement report for a period (báo cáo nhập – xuất – tồn): per product,
+ * opening, receipts, issues and closing quantity. Closing = today's stock minus
+ * every move after the period; opening = closing − net moves inside it. With no
+ * warehouse filter, transfers between warehouses cancel out and are left out.
+ */
+export function movementReport(store: InventoryStore, from: string, to: string, warehouseId?: string) {
+  const inWh = (w?: string) => !warehouseId || (w || MAIN_WAREHOUSE) === warehouseId;
+  const isTransfer = (t: MoveType) => t === 'Xuất chuyển kho' || t === 'Nhập chuyển kho';
+  const rows = new Map<string, { productId: string; inQty: number; outQty: number; closing: number; net: number; byType: Record<string, number> }>();
+  const row = (productId: string) => {
+    let r = rows.get(productId);
+    if (!r) rows.set(productId, r = { productId, inQty: 0, outQty: 0, closing: 0, net: 0, byType: {} });
+    return r;
+  };
+  for (const l of store.lots) if (inWh(l.warehouseId)) row(l.productId).closing += l.qty;
+  for (const m of store.stockMoves) {
+    if (!inWh(m.warehouseId)) continue;
+    const day = localDay(new Date(m.at));
+    const r = row(m.productId);
+    if (day > to) { r.closing -= m.qty; continue; }
+    if (day < from) continue;
+    r.net += m.qty;
+    if (!warehouseId && isTransfer(m.type)) continue;
+    if (m.qty > 0) r.inQty += m.qty; else r.outQty -= m.qty;
+    r.byType[m.type] = (r.byType[m.type] || 0) + m.qty;
+  }
+  return [...rows.values()].map(({ net, ...r }) => {
+    const p = store.products.find(x => x.id === r.productId);
+    return { ...r, opening: r.closing - net, sku: p?.sku || '', name: p?.name || r.productId, unit: p?.unit || '', cost: p?.cost || 0 };
+  }).filter(r => r.opening || r.inQty || r.outQty || r.closing)
+    .sort((a, b) => a.sku.localeCompare(b.sku));
 }
 
 /** Next voucher code for today: PN-261118-01 … */

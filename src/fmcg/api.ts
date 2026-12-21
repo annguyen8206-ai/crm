@@ -8,8 +8,12 @@ import type { PromotionRecord as Promotion } from '../../server/promotions';
 import type { OrderItem } from '../../server/commerce-types';
 
 export type { Customer, Product, Order, Visit, SalesTarget, RfmRow, ReceivableRow, RepKpi, RepurchaseDue, Promotion };
-import type { LotRecord, StockMove, InventoryVoucher, ExpiryStatus } from '../../server/inventory';
-export type { StockMove, InventoryVoucher, ExpiryStatus };
+import type { LotRecord, StockMove, InventoryVoucher, ExpiryStatus, QcStatus } from '../../server/inventory';
+export type { StockMove, InventoryVoucher, ExpiryStatus, QcStatus };
+export const QC_STATUSES: QcStatus[] = ['Chờ kiểm', 'Đạt', 'Tạm giữ', 'Không đạt'];
+export type VoucherHeader = Partial<Pick<InventoryVoucher, 'docRef' | 'docDate' | 'deliverer' | 'receiver' | 'department' | 'counters' | 'qcBy' | 'qcNote'>>;
+export interface MovementRow { productId: string; sku: string; name: string; unit: string; cost: number; opening: number; inQty: number; outQty: number; closing: number; byType: Record<string, number> }
+export interface MovementReport { from: string; to: string; rows: MovementRow[]; totals: { opening: number; inQty: number; outQty: number; closing: number; openingValue: number; closingValue: number } }
 import type { WarehouseRecord } from '../../server/inventory';
 import type { MarginRow } from '../../server/order-ops';
 export type { MarginRow };
@@ -30,13 +34,14 @@ export interface PrintData {
 export interface VoucherPrintData {
   voucher: InventoryVoucher; seller: PrintData['seller']; from?: WarehouseRecord; to?: WarehouseRecord; units: Record<string, string>;
 }
-export type LotView = LotRecord & { name: string; unit: string; daysLeft: number | null; status: ExpiryStatus };
+export type LotView = LotRecord & { name: string; unit: string; daysLeft: number | null; status: ExpiryStatus; qc: QcStatus };
 export interface StockRow {
   productId: string; sku: string; name: string; unit: string; status: string; trackExpiry: boolean;
   total: number; sellable: number; nearExpiry: number; expired: number; lotCount: number; nextExpiry?: string; value: number;
   minStock?: number; reorderQty?: number;
   /** Quantity held in each warehouse, largest first. */
   byWarehouse: Array<{ warehouseId: string; qty: number }>;
+  held?: number;
 }
 export interface PromotionOffer { code: string; name: string; discount: number; summary: string; giftItems: OrderItem[] }
 import type { PoDraft } from '../../server/po-import';
@@ -196,8 +201,10 @@ export const crm = {
     update: (id: string, data: any) => request<{ ticket: any }>(`/tickets/${id}`, put(data)),
   },
   inventory: {
-    summary: (warehouseId?: string) => request<{ rows: StockRow[]; totals: { units: number; value: number; nearExpiryLots: number; expiredLots: number; expiredUnits: number } }>(`/inventory/summary${qs({ warehouseId })}`),
-    lots: (p?: { productId?: string; status?: string; includeEmpty?: boolean; warehouseId?: string }) => request<{ lots: LotView[]; total: number }>(`/inventory/lots${qs(p)}`),
+    summary: (warehouseId?: string) => request<{ rows: StockRow[]; totals: { units: number; value: number; nearExpiryLots: number; expiredLots: number; expiredUnits: number; heldLots?: number } }>(`/inventory/summary${qs({ warehouseId })}`),
+    lots: (p?: { productId?: string; status?: string; includeEmpty?: boolean; warehouseId?: string; qc?: string }) => request<{ lots: LotView[]; total: number }>(`/inventory/lots${qs(p)}`),
+    setLot: (id: string, data: { qcStatus?: QcStatus; location?: string; note?: string }) => request<{ lot: LotView }>(`/inventory/lots/${id}`, put(data)),
+    report: (p: { from?: string; to?: string; warehouseId?: string }) => request<MovementReport>(`/inventory/report${qs(p)}`),
     warehouses: () => request<{ warehouses: Warehouse[] }>('/inventory/warehouses'),
     saveWarehouse: (data: Partial<WarehouseRecord>) => request<{ warehouse: WarehouseRecord }>('/inventory/warehouses', post(data)),
     transfer: (data: { toWarehouseId: string; note?: string; transport?: InventoryVoucher['transport']; lines: Array<{ lotId: string; qty: number }> }) =>
@@ -207,17 +214,17 @@ export const crm = {
     purchaseOrders: (status?: string) => request<{ purchaseOrders: PurchaseOrder[]; total: number }>(`/purchase-orders${qs({ status, limit: 300 })}`),
     createPo: (data: { supplier: string; warehouseId?: string; expectedDate?: string; note?: string; lines: Array<{ productId: string; qty: number; cost?: number }> }) =>
       request<{ purchaseOrder: PurchaseOrder }>('/purchase-orders', post(data)),
-    receivePo: (id: string, data: { note?: string; lines: Array<{ productId: string; qty: number; lotNo: string; mfgDate?: string; expiryDate?: string; cost?: number }> }) =>
+    receivePo: (id: string, data: VoucherHeader & { note?: string; lines: Array<{ productId: string; qty: number; lotNo: string; mfgDate?: string; expiryDate?: string; cost?: number; qcStatus?: QcStatus; location?: string }> }) =>
       request<{ purchaseOrder: PurchaseOrder; voucher: InventoryVoucher }>(`/purchase-orders/${id}/receive`, post(data)),
     cancelPo: (id: string, reason?: string) => request<{ purchaseOrder: PurchaseOrder }>(`/purchase-orders/${id}/cancel`, post({ reason })),
     trace: (lotId: string) => request<{ lot: LotView; moves: StockMove[]; orders: Array<{ id: string; code: string; customerName: string; customerPhone: string; status: string; createdAt: string; qty: number }> }>(`/inventory/lots/${lotId}/trace`),
     moves: (p?: { productId?: string; lotId?: string; type?: string; from?: string; to?: string; limit?: number; warehouseId?: string }) => request<{ moves: StockMove[]; total: number }>(`/inventory/moves${qs({ limit: 500, ...p })}`),
     vouchers: () => request<{ vouchers: InventoryVoucher[]; total: number }>('/inventory/vouchers?limit=300'),
-    receipt: (data: { reason: string; partner?: string; note?: string; warehouseId?: string; lines: Array<{ productId: string; lotNo: string; mfgDate?: string; expiryDate?: string; qty: number; cost?: number }> }) =>
+    receipt: (data: VoucherHeader & { reason: string; partner?: string; note?: string; warehouseId?: string; lines: Array<{ productId: string; lotNo: string; mfgDate?: string; expiryDate?: string; qty: number; cost?: number; qcStatus?: QcStatus; location?: string; docQty?: number }> }) =>
       request<{ voucher: InventoryVoucher }>('/inventory/receipts', post(data)),
-    issue: (data: { reason: string; partner?: string; note?: string; lines: Array<{ lotId: string; qty: number }> }) =>
+    issue: (data: VoucherHeader & { reason: string; partner?: string; note?: string; lines: Array<{ lotId: string; qty: number; reason?: string }> }) =>
       request<{ voucher: InventoryVoucher }>('/inventory/issues', post(data)),
-    count: (data: { note?: string; lines: Array<{ lotId: string; actualQty: number }> }) =>
+    count: (data: VoucherHeader & { note?: string; lines: Array<{ lotId: string; actualQty: number; reason?: string }> }) =>
       request<{ voucher: InventoryVoucher }>('/inventory/counts', post(data)),
   },
   promotions: {
