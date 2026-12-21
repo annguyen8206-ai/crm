@@ -233,6 +233,8 @@ export function OrderFormModal({
       payment: payAmount > 0 ? { amount: payAmount, method: payMethod } : undefined,
       allowDuplicatePo: allowDupPo || undefined,
       poAliases: lines.filter(l => l.poRaw).map(l => ({ raw: l.poRaw!, productId: l.productId })),
+      // The PO's layout → the customer chosen here, so this format is recognised next time.
+      poFingerprint: poDraft?.fingerprint,
     }));
     if (r) {
       // Keep the customer's PO file with the order.

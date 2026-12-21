@@ -30,7 +30,13 @@ export interface PoRaw {
 
 /** Master data a PO is matched against; `own` = our company (the supplier on the PO). */
 export interface OwnCompany { names?: string[]; taxCodes?: string[] }
-export interface PoMatchData { customers: CustomerRecord[]; products: ProductRecord[]; aliases?: PoAlias[]; own?: OwnCompany }
+/**
+ * A PO layout learned from an order: the words printed in the PO header (buyer name, address,
+ * labels…) → the customer the user booked it under. Lets any customer's own PO format be
+ * recognised from its second PO on, without code changes.
+ */
+export interface PoLayout { customerId: string; tokens: string[]; count: number; updatedAt: string }
+export interface PoMatchData { customers: CustomerRecord[]; products: ProductRecord[]; aliases?: PoAlias[]; own?: OwnCompany; layouts?: PoLayout[] }
 
 export interface PoDraftLine extends PoRawLine {
   productId?: string;
@@ -46,6 +52,8 @@ export interface PoDraft {
   deliveryAddress?: string;
   /** Retail chain recognised on the PO (shown when no customer record matched). */
   buyerHint?: string;
+  /** Header words of this PO — sent back with the order so the layout is learned. */
+  fingerprint?: string[];
   customer: { raw?: string; taxCode?: string; matchedId?: string; candidates: Array<{ id: string; name: string; code: string; score: number }> };
   lines: PoDraftLine[];
   duplicateOf?: { orderId: string; code: string };
@@ -227,10 +235,52 @@ export function findDeliveryAddress(lines: string[]): string | undefined {
 
 // ------------------------------------------------------------------ matching
 
+/**
+ * Words that identify a PO's layout: letters-only words (≥3 chars) of the header — PO numbers,
+ * dates and amounts change every time and are left out, and so is our own company name
+ * (it is on every customer's PO). The buyer's tax codes are kept as "mst<digits>".
+ */
+export function poFingerprint(header: string, taxCodes: string[] = [], own?: OwnCompany): string[] {
+  const ownWords = new Set((own?.names || []).flatMap(n => norm(n).split(' ')));
+  const words = norm(header).split(' ').filter(w => w.length >= 3 && /^[a-z]+$/.test(w) && !ownWords.has(w));
+  return [...new Set([...words, ...taxCodes.filter(t => t.length >= 10).map(t => `mst${t}`)])].slice(0, 200);
+}
+
+const jaccard = (a: Set<string>, b: string[]) => {
+  if (!a.size || !b.length) return 0;
+  const hit = b.filter(x => a.has(x)).length;
+  return hit / (a.size + b.length - hit);
+};
+
+/**
+ * Customers whose learned layouts resemble this PO. `learnedId` is set only when one customer
+ * is clearly the closest (a chain's branches share a layout and differ by address — then
+ * nobody is picked and they are offered as candidates).
+ */
+export function layoutMatch(fingerprint: string[] | undefined, layouts: PoLayout[] | undefined): { scores: Map<string, number>; learnedId?: string } {
+  const scores = new Map<string, number>();
+  if (!fingerprint?.length || !layouts?.length) return { scores };
+  const fp = new Set(fingerprint);
+  const best = new Map<string, number>();
+  for (const l of layouts) {
+    const s = jaccard(fp, l.tokens);
+    if (s > (best.get(l.customerId) || 0)) best.set(l.customerId, s);
+  }
+  const ranked = [...best].sort((a, b) => b[1] - a[1]);
+  const [top, second] = ranked;
+  const learnedId = top && top[1] >= 0.5 && (!second || top[1] - second[1] >= 0.15) ? top[0] : undefined;
+  for (const [id, s] of ranked) {
+    if (id === learnedId) scores.set(id, 99);
+    else if (s >= 0.35) scores.set(id, Math.round(s * 60));
+  }
+  return { scores, learnedId };
+}
+
 export function matchCustomer(
-  raw: { name?: string; taxCode?: string; text?: string; chainKey?: string; own?: OwnCompany },
+  raw: { name?: string; taxCode?: string; text?: string; chainKey?: string; own?: OwnCompany; fingerprint?: string[]; layouts?: PoLayout[] },
   customers: CustomerRecord[],
 ): PoDraft['customer'] {
+  const learned = layoutMatch(raw.fingerprint, raw.layouts);
   const hay = norm([raw.name, raw.text].filter(Boolean).join(' '));
   const hayDigits = ` ${(raw.text || '').replace(/[^\d]+/g, ' ')} ${digits(raw.taxCode || '')} `;
   // We are the supplier on the PO: our own name / tax code must never pick a customer.
@@ -252,11 +302,16 @@ export function matchCustomer(
         if (t.length && hit / t.length >= 0.6) score = Math.max(score, Math.round(30 * hit / t.length));
       }
     }
+    // Booked under this customer before from a PO that looked like this one.
+    score = Math.max(score, learned.scores.get(c.id) || 0);
     return { id: c.id, name: c.name, code: c.code, score };
   }).filter(x => x.score > 0).sort((a, b) => b.score - a.score);
   const top = scored[0];
-  // Confident only when clearly ahead of the runner-up.
-  const matchedId = top && top.score >= 40 && (!scored[1] || top.score - scored[1].score >= 10) ? top.id : undefined;
+  // Confident only when clearly ahead of the runner-up — or when the user already booked
+  // this layout under that customer and no tax code points elsewhere.
+  // A tax code printed on the PO that only one customer has is decisive.
+  const matchedId = top && top.score >= 40 && (!scored[1] || top.score - scored[1].score >= 10
+    || ((top.score >= 100 || top.id === learned.learnedId) && scored[1].score < 100)) ? top.id : undefined;
   return { raw: raw.name, taxCode: raw.taxCode, matchedId, candidates: scored.slice(0, 5) };
 }
 
@@ -355,7 +410,11 @@ export function parsePoText(lines: string[], data: PoMatchData): Omit<PoDraft, '
   const buyer = findBuyerName(lines) || chain?.name;
   const taxCodes = [...text.matchAll(/(?:MST|mã\s*số\s*thuế|tax\s*(?:registration\s*)?(?:code|number|no\.?))[^\d]{0,15}(\d[\d\s-]{8,16}\d)/gi)]
     .map(m => digits(m[1])).filter(t => !ownTax.has(t));
-  const customer = matchCustomer({ name: buyer, taxCode: taxCodes[0], text, chainKey: chain?.key, own }, data.customers);
+  // The header is everything above the first item row (capped, for layouts with no clear rows).
+  const firstItem = lines.findIndex(looksLikeItemRow);
+  const header = lines.slice(0, firstItem > 0 ? Math.min(firstItem, 40) : 40).join('\n');
+  const fingerprint = poFingerprint(header, taxCodes, own);
+  const customer = matchCustomer({ name: buyer, taxCode: taxCodes[0], text, chainKey: chain?.key, own, fingerprint, layouts: data.layouts }, data.customers);
   const { poDate, deliveryDate } = findDates(lines);
   const poNumber = findPoNumber(lines);
   const deliveryAddress = findDeliveryAddress(lines);
@@ -392,7 +451,7 @@ export function parsePoText(lines: string[], data: PoMatchData): Omit<PoDraft, '
       : customer.candidates.length ? 'Chưa chắc chắn khách hàng — hãy chọn đúng khách.' : 'Không tìm thấy khách hàng khớp trong danh sách — hãy chọn khách hoặc tạo khách mới.');
   }
   if (!poNumber) warnings.push('Không đọc được số PO — hãy nhập tay.');
-  return { poNumber, poDate, expectedDeliveryDate: deliveryDate, deliveryAddress, buyerHint: chain?.name, customer, lines: out, warnings };
+  return { poNumber, poDate, expectedDeliveryDate: deliveryDate, deliveryAddress, buyerHint: chain?.name, fingerprint, customer, lines: out, warnings };
 }
 
 /** Text of a PDF as visual rows (items on the same baseline joined left → right). */
@@ -491,7 +550,10 @@ export async function readPoWithAi(buf: Uint8Array): Promise<PoRaw | null> {
 export function draftFromRaw(raw: PoRaw, data: PoMatchData): Omit<PoDraft, 'source' | 'duplicateOf'> {
   const chain = findKnownBuyer(raw.customerName || '');
   const ownTax = new Set((data.own?.taxCodes || []).map(digits));
-  const customer = matchCustomer({ name: raw.customerName, taxCode: ownTax.has(digits(raw.customerTaxCode || '')) ? undefined : raw.customerTaxCode, chainKey: chain?.key, own: data.own }, data.customers);
+  const taxCode = ownTax.has(digits(raw.customerTaxCode || '')) ? undefined : raw.customerTaxCode;
+  // What the AI read about the buyer stands in for the header.
+  const fingerprint = poFingerprint([raw.customerName, raw.deliveryAddress].filter(Boolean).join('\n'), taxCode ? [digits(taxCode)] : [], data.own);
+  const customer = matchCustomer({ name: raw.customerName, taxCode, chainKey: chain?.key, own: data.own, fingerprint, layouts: data.layouts }, data.customers);
   const lines = raw.lines.map(l => {
     const hit = matchProduct(l, data.products, data.aliases, customer.matchedId);
     return { ...l, productId: hit?.productId, matchedBy: hit?.matchedBy };
@@ -500,7 +562,7 @@ export function draftFromRaw(raw: PoRaw, data: PoMatchData): Omit<PoDraft, 'sour
   if (!customer.matchedId) warnings.push(customer.candidates.length ? 'Chưa chắc chắn khách hàng — hãy chọn đúng khách.' : 'Không tìm thấy khách hàng khớp — hãy chọn khách hoặc tạo khách mới.');
   if (lines.some(l => !l.productId)) warnings.push(`${lines.filter(l => !l.productId).length} dòng chưa khớp sản phẩm — hãy chọn sản phẩm tương ứng.`);
   if (!raw.poNumber) warnings.push('Không đọc được số PO — hãy nhập tay.');
-  return { poNumber: raw.poNumber, poDate: raw.poDate, expectedDeliveryDate: raw.deliveryDate, deliveryAddress: raw.deliveryAddress, buyerHint: chain?.name || raw.customerName, customer, lines, warnings };
+  return { poNumber: raw.poNumber, poDate: raw.poDate, expectedDeliveryDate: raw.deliveryDate, deliveryAddress: raw.deliveryAddress, buyerHint: chain?.name || raw.customerName, fingerprint, customer, lines, warnings };
 }
 
 /** Same customer + same PO number already ordered (and not cancelled)? */

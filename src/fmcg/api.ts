@@ -118,7 +118,7 @@ export const crm = {
     list: (p?: Record<string, string | number | undefined>) => request<{ orders: Order[]; total: number }>(`/orders${qs({ limit: 2000, ...p })}`),
     create: (data: OrderInput & {
       customerId: string; visitId?: string; payment?: { amount: number; method: string; reference?: string };
-      allowDuplicatePo?: boolean; poAliases?: Array<{ raw: string; productId: string }>;
+      allowDuplicatePo?: boolean; poAliases?: Array<{ raw: string; productId: string }>; poFingerprint?: string[];
     }) =>
       request<{ order: Order; needsApproval: boolean }>('/orders', post(data)),
     update: (id: string, data: OrderInput) => request<{ order: Order; needsApproval: boolean }>(`/orders/${id}`, put(data)),

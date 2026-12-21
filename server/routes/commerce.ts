@@ -22,7 +22,7 @@ import { companyInfo } from '../brand';
 import { buildInvoicePayload, issueEInvoice } from '../integrations/einvoice';
 import { dayOf, codeDay } from '../dates';
 import { findDuplicatePo } from '../po-import';
-import { rememberPoAliases, autoSendNewOrder } from './order-extras';
+import { rememberPoAliases, rememberPoLayout, autoSendNewOrder } from './order-extras';
 
 const nowIso = () => new Date().toISOString();
 const actor = (req: Request) => req.authUser?.name || 'Hệ thống';
@@ -682,7 +682,7 @@ export function registerCommerceRoutes(app: Express): void {
       if (v) v.orderId = o.id;
     }
     recomputeCustomer(c.id);
-    if (poNumber) rememberPoAliases(c.id, body.poAliases);
+    if (poNumber) { rememberPoAliases(c.id, body.poAliases); rememberPoLayout(c.id, body.poFingerprint); }
     autoSendNewOrder(o, actor(req));
     res.status(201).json({ success: true, order: o, needsApproval: finalReasons.length > 0 });
   });

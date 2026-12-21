@@ -9,7 +9,7 @@ import { pool, persistStore } from '../database';
 import { emitChange } from '../events';
 import { log } from '../logger';
 import { sellableQty, warehouseList, MAIN_WAREHOUSE } from '../inventory';
-import { parsePoPdf, type PoAlias } from '../po-import';
+import { parsePoPdf, type PoAlias, type PoLayout } from '../po-import';
 import { ownIdentity } from '../brand';
 import { sendToZaloChat, orderZaloText, zaloNotifyStatus, fetchZaloBotChats, type ZaloRecipient, type SeenChat } from '../integrations/zalo-notify';
 import { sendReply, zaloConfigured } from '../integrations/messaging';
@@ -44,6 +44,33 @@ export function rememberPoAliases(customerId: string, input: unknown): void {
     if (i >= 0) list[i].productId = productId; else list.push({ customerId, raw, productId });
   }
   if (list.length > 5000) list.splice(0, list.length - 5000);
+}
+
+export const poLayouts = () => ((dbStore.collections.poLayouts ||= []) as PoLayout[]);
+
+/**
+ * Remember "a PO that looks like this (header words) = this customer", so the next PO in the
+ * same format picks the customer by itself — works for any customer's layout, not only the
+ * chains the reader knows. A customer keeps up to 5 layouts (branches, new templates).
+ */
+export function rememberPoLayout(customerId: string, input: unknown): void {
+  if (!Array.isArray(input)) return;
+  const tokens = [...new Set(input.slice(0, 200).map(t => String(t ?? '').toLowerCase()).filter(t => /^[a-z0-9]{3,40}$/.test(t)))];
+  if (tokens.length < 3) return;
+  const list = poLayouts();
+  const set = new Set(tokens);
+  const same = list.find(l => l.customerId === customerId
+    && l.tokens.filter(x => set.has(x)).length / (set.size + l.tokens.length - l.tokens.filter(x => set.has(x)).length) >= 0.8);
+  if (same) { same.tokens = tokens; same.count += 1; same.updatedAt = nowIso(); }
+  else {
+    list.push({ customerId, tokens, count: 1, updatedAt: nowIso() });
+    const mine = list.filter(l => l.customerId === customerId);
+    if (mine.length > 5) {
+      const oldest = mine.reduce((a, b) => (a.updatedAt < b.updatedAt ? a : b));
+      list.splice(list.indexOf(oldest), 1);
+    }
+  }
+  if (list.length > 3000) list.splice(0, list.length - 3000);
 }
 
 export const zaloRecipients = () => ((dbStore.collections.zaloRecipients ||= []) as ZaloRecipient[]);
@@ -103,7 +130,7 @@ export function registerOrderExtraRoutes(app: Express): void {
         const customers = scopeList(req, dbStore.customers, c => c.branchId).filter(c => c.status === 'Đang hoạt động');
         const products = dbStore.products.filter(p => p.status !== 'Ngừng bán');
         // We are the supplier on the PO: never take our own name / tax code as the customer.
-        const draft = await parsePoPdf(new Uint8Array(buf), { customers, products, orders: dbStore.orders, aliases: poAliases(), own: ownIdentity() });
+        const draft = await parsePoPdf(new Uint8Array(buf), { customers, products, orders: dbStore.orders, aliases: poAliases(), own: ownIdentity(), layouts: poLayouts() });
         res.json({ draft });
       } catch (e: any) {
         log.error('parse po failed', { error: e.message });
