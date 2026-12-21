@@ -10,6 +10,7 @@ import { emitChange } from '../events';
 import { log } from '../logger';
 import { sellableQty, warehouseList, MAIN_WAREHOUSE } from '../inventory';
 import { parsePoPdf, type PoAlias } from '../po-import';
+import { ownIdentity } from '../brand';
 import { sendToZaloChat, orderZaloText, zaloNotifyStatus, fetchZaloBotChats, type ZaloRecipient, type SeenChat } from '../integrations/zalo-notify';
 import { sendReply, zaloConfigured } from '../integrations/messaging';
 import {
@@ -101,7 +102,8 @@ export function registerOrderExtraRoutes(app: Express): void {
         // Same customers the order form offers (active ones).
         const customers = scopeList(req, dbStore.customers, c => c.branchId).filter(c => c.status === 'Đang hoạt động');
         const products = dbStore.products.filter(p => p.status !== 'Ngừng bán');
-        const draft = await parsePoPdf(new Uint8Array(buf), { customers, products, orders: dbStore.orders, aliases: poAliases() });
+        // We are the supplier on the PO: never take our own name / tax code as the customer.
+        const draft = await parsePoPdf(new Uint8Array(buf), { customers, products, orders: dbStore.orders, aliases: poAliases(), own: ownIdentity() });
         res.json({ draft });
       } catch (e: any) {
         log.error('parse po failed', { error: e.message });

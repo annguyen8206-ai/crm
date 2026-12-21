@@ -18,6 +18,18 @@ export type SettingGroup = { id: string; title: string; hint?: string; fields: S
 
 export const SETTING_GROUPS: SettingGroup[] = [
   {
+    id: 'company', title: 'Thông tin công ty (bên bán)',
+    hint: 'In trên phiếu kho, hoá đơn… và dùng khi đọc PO của khách: tên / MST của công ty mình (nhà cung cấp trên PO) không bao giờ bị nhận nhầm là khách hàng. Nhiều pháp nhân thì ghi thêm ở 2 ô "khác", cách nhau dấu ;',
+    fields: [
+      { key: 'COMPANY_NAME', label: 'Tên công ty', placeholder: 'Công ty Cổ phần Pure Global' },
+      { key: 'COMPANY_TAX_CODE', label: 'Mã số thuế' },
+      { key: 'COMPANY_ADDRESS', label: 'Địa chỉ' },
+      { key: 'COMPANY_PHONE', label: 'Điện thoại' },
+      { key: 'COMPANY_OTHER_NAMES', label: 'Tên pháp nhân khác (cách nhau ;)', placeholder: 'Công ty TNHH Sản xuất Thương mại Pure' },
+      { key: 'COMPANY_OTHER_TAX_CODES', label: 'MST pháp nhân khác (cách nhau ;)' },
+    ],
+  },
+  {
     id: 'zalo', title: 'Zalo OA & ZNS',
     hint: 'Dùng ZALO_OA_ACCESS_TOKEN (dán tay) HOẶC bộ APP_ID/SECRET/REFRESH_TOKEN (tự làm mới).',
     fields: [

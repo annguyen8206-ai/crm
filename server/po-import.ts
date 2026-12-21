@@ -24,8 +24,13 @@ export interface PoRaw {
   poNumber?: string;
   poDate?: string;           // YYYY-MM-DD
   deliveryDate?: string;     // YYYY-MM-DD
+  deliveryAddress?: string;
   lines: PoRawLine[];
 }
+
+/** Master data a PO is matched against; `own` = our company (the supplier on the PO). */
+export interface OwnCompany { names?: string[]; taxCodes?: string[] }
+export interface PoMatchData { customers: CustomerRecord[]; products: ProductRecord[]; aliases?: PoAlias[]; own?: OwnCompany }
 
 export interface PoDraftLine extends PoRawLine {
   productId?: string;
@@ -37,6 +42,10 @@ export interface PoDraft {
   poNumber?: string;
   poDate?: string;
   expectedDeliveryDate?: string;
+  /** Where the buyer wants the goods (address / receiving warehouse), as printed. */
+  deliveryAddress?: string;
+  /** Retail chain recognised on the PO (shown when no customer record matched). */
+  buyerHint?: string;
   customer: { raw?: string; taxCode?: string; matchedId?: string; candidates: Array<{ id: string; name: string; code: string; score: number }> };
   lines: PoDraftLine[];
   duplicateOf?: { orderId: string; code: string };
@@ -113,7 +122,7 @@ export function findPoNumber(lines: string[]): string | undefined {
 }
 
 const ORDER_DATE_LABEL = /(ngay\s*(dat|dat\s*hang|don\s*hang|lap|po|tao|chung\s*tu)|order\s*date|po\s*date|date\s*of\s*order)/;
-const DELIVERY_DATE_LABEL = /(ngay\s*(giao|nhan)(\s*hang)?|delivery\s*date|han\s*giao)/;
+const DELIVERY_DATE_LABEL = /(ngay\s*(ncc\s*)?(giao|nhan)(\s*hang)?|delivery\s*date|han\s*giao)/;
 
 /** Every numeric date on a line with the label text just before it ("Ngày đặt: 1/2/26  Ngày giao: 3/2/26"). */
 function datesWithLabels(line: string): Array<{ ymd: string; label: string }> {
@@ -122,7 +131,10 @@ function datesWithLabels(line: string): Array<{ ymd: string; label: string }> {
   let prevEnd = 0;
   for (const m of line.matchAll(re)) {
     const ymd = m[1] ? ymdOf(+m[3], +m[2], +m[1]) : ymdOf(+m[4], +m[5], +m[6]);
-    if (ymd) out.push({ ymd, label: norm(line.slice(prevEnd, m.index)) });
+    const between = line.slice(prevEnd, m.index);
+    // "14/12/2026 - 24/12/2026": a delivery window — keep its label, the later date is the deadline.
+    if (ymd && out.length && /^\s*(-|–|đến|den|to)\s*$/i.test(between)) out[out.length - 1] = { ymd, label: out[out.length - 1].label };
+    else if (ymd) out.push({ ymd, label: norm(between) });
     prevEnd = m.index! + m[0].length;
   }
   if (!out.length) { const d = findDate(line); if (d) out.push({ ymd: d, label: norm(line) }); }
@@ -141,6 +153,39 @@ export function findDates(lines: string[]): { poDate?: string; deliveryDate?: st
   return { poDate: poDate || (first !== deliveryDate ? first : undefined), deliveryDate };
 }
 
+/**
+ * Retail chains whose POs we receive. Their name is often only in the logo (an
+ * image), so the text layer is recognised by other marks — e.g. An Khang's POs
+ * print "AKP" and warehouse codes "AK_CTH". `key` is the word a customer record
+ * of that chain carries in its name.
+ */
+export const KNOWN_BUYERS: Array<{ name: string; key: string; re: RegExp }> = [
+  { name: 'Nhà thuốc An Khang', key: 'an khang', re: /\ban\s*khang\b|^\s*akp\b|\bak_[a-z]{2,}|\bak\s*<>/m },
+  { name: 'Pharmacity', key: 'pharmacity', re: /\bpharmacity\b/ },
+  { name: 'Nhà thuốc Long Châu', key: 'long chau', re: /\blong\s*chau\b/ },
+  { name: 'Guardian', key: 'guardian', re: /\bguardian\b/ },
+  { name: 'Medicare', key: 'medicare', re: /\bmedicare\b/ },
+  { name: 'Watsons', key: 'watsons', re: /\bwatsons\b/ },
+  { name: 'Bách Hoá Xanh', key: 'bach hoa xanh', re: /\bbach\s*hoa\s*xanh\b/ },
+  { name: 'Saigon Co.op', key: 'co op', re: /\bco\s*op(mart|xtra|food)?\b|\bsaigon\s*co\s*op\b/ },
+  { name: 'WinMart', key: 'winmart', re: /\bwin\s*mart\b|\bwincommerce\b/ },
+  { name: 'AEON', key: 'aeon', re: /\baeon\b/ },
+  { name: 'Lotte Mart', key: 'lotte', re: /\blotte\s*mart\b/ },
+  { name: 'MM Mega Market', key: 'mega market', re: /\bmega\s*market\b|\bmm\s*mega\b/ },
+  { name: 'Kingfoodmart', key: 'kingfood', re: /\bkingfood\s*mart\b/ },
+];
+
+/** A known chain named on the PO (by name or its marks); text is the raw PO text, lines in order. */
+export function findKnownBuyer(text: string): { name: string; key: string } | undefined {
+  // Normalise line by line so "^AKP" still means the start of a printed line.
+  const t = text.split('\n').map(l => {
+    const raw = l.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'd').toLowerCase();
+    return raw.replace(/[^a-z0-9_<>]+/g, ' ').trim();
+  }).join('\n');
+  const hit = KNOWN_BUYERS.find(b => b.re.test(t));
+  return hit ? { name: hit.name, key: hit.key } : undefined;
+}
+
 /** The buyer's name as printed (for display when no customer matches). */
 export function findBuyerName(lines: string[]): string | undefined {
   const label = /^(ben\s*mua|khach\s*hang|don\s*vi\s*(dat\s*hang|mua\s*hang)|nguoi\s*mua|buyer|bill\s*to|ten\s*(khach\s*hang|don\s*vi))\b/;
@@ -153,20 +198,53 @@ export function findBuyerName(lines: string[]): string | undefined {
   return undefined;
 }
 
+/**
+ * Where the goods must go: "Delivery address", "Địa chỉ giao hàng", and the chain's
+ * receiving warehouse ("Kho NCC giao hàng: 11943 - AK_CTH - Kho AK Trà Nóc").
+ * Stops at the next label printed on the same row (two-column layouts).
+ */
+export function findDeliveryAddress(lines: string[]): string | undefined {
+  const label = /(delivery\s*address|ship\s*to|dia\s*chi\s*(kho\s*)?(ncc\s*)?(giao|nhan)(\s*hang)?|noi\s*(giao|nhan)\s*hang|(?<!chi\s)kho\s*(ncc\s*)?(giao|nhan)(\s*hang)?)\s*/g;
+  const parts: string[] = [];
+  for (const line of lines) {
+    const n = norm(line);
+    for (const m of n.matchAll(label)) {
+    // Map the label end back onto the accented line: walk its tokens until as many
+    // normalised words have gone by (a token like "AK_CTH" is two words, "-" none).
+    const words = n.slice(0, m.index! + m[0].length).trim().split(' ').length;
+    let seen = 0, start = line.length;
+    for (const t of line.matchAll(/\S+/g)) {
+      if (seen >= words) { start = t.index!; break; }
+      seen += norm(t[0]).split(' ').filter(Boolean).length;
+    }
+    const orig = line.slice(start).replace(/^[:：\s]+/, '');
+    const value = orig.split(/\s{2,}(?=[^\s:：]{2,}[^:：]{0,40}[:：])/)[0].replace(/[:：]\s*$/, '').trim();
+    if (value.length > 3 && !parts.includes(value)) parts.push(value.slice(0, 200));
+    }
+  }
+  return parts.length ? parts.join(' — ') : undefined;
+}
+
 // ------------------------------------------------------------------ matching
 
 export function matchCustomer(
-  raw: { name?: string; taxCode?: string; text?: string },
+  raw: { name?: string; taxCode?: string; text?: string; chainKey?: string; own?: OwnCompany },
   customers: CustomerRecord[],
 ): PoDraft['customer'] {
   const hay = norm([raw.name, raw.text].filter(Boolean).join(' '));
   const hayDigits = ` ${(raw.text || '').replace(/[^\d]+/g, ' ')} ${digits(raw.taxCode || '')} `;
+  // We are the supplier on the PO: our own name / tax code must never pick a customer.
+  const ownTax = new Set((raw.own?.taxCodes || []).map(digits).filter(Boolean));
+  const ownNames = (raw.own?.names || []).map(norm).filter(n => n.length >= 4);
   const scored = customers.map(c => {
     let score = 0;
     const tax = digits(c.taxCode || '');
-    if (tax.length >= 10 && (digits(raw.taxCode || '') === tax || hayDigits.includes(` ${tax} `))) score += 100;
+    if (tax.length >= 10 && !ownTax.has(tax) && (digits(raw.taxCode || '') === tax || hayDigits.includes(` ${tax} `))) score += 100;
     for (const nm of [c.companyName, c.name]) {
       const n = norm(nm);
+      if (n && ownNames.some(o => n === o || n.includes(o) || o.includes(n))) continue;
+      // A chain recognised on the PO (e.g. An Khang, whose name is only in the logo).
+      if (raw.chainKey && ` ${n} `.includes(` ${raw.chainKey} `)) score = Math.max(score, 85);
       if (n.length >= 4 && hay.includes(n)) score = Math.max(score, Math.min(90, 40 + n.length));
       else if (n && raw.name) {
         const t = tokens(nm || ''), r = new Set(tokens(raw.name));
@@ -231,21 +309,33 @@ export function matchProduct(
 // ------------------------------------------------------------------ text reader
 
 const NUM_RE = /\d[\d.,]*/g;
+/** Stand-alone figures only: "10ml", "500g", "AK_CTH2" and codes glued to letters are not quantities. */
+const FIGURE_RE = /(?<![\p{L}\d_])\d[\d.,]*(?![\p{L}\d_])/gu;
+const DATE_RE = /\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b|\b\d{4}-\d{1,2}-\d{1,2}\b/g;
+/** Amount columns may include VAT (0 / 5 / 8 / 10 %). */
+const VAT_FACTORS = [1, 1.05, 1.08, 1.1];
 
-/** Quantity in a table row: prefer q × price ≈ amount; else the first small integer after the name. */
+/**
+ * Quantity in a table row: prefer q × price ≈ amount (amount may include VAT);
+ * else the first small integer after the name. Dates (a per-line delivery date)
+ * and figures glued to units ("10ml") are ignored.
+ */
 export function quantityOf(row: string, afterIndex = 0): { quantity?: number; unitPrice?: number } {
+  const clean = row.replace(DATE_RE, m => ' '.repeat(m.length));
   const found: Array<{ v: number; i: number; raw: string }> = [];
-  for (const m of row.matchAll(NUM_RE)) {
-    const v = parseNumber(m[0]);
+  for (const m of clean.matchAll(FIGURE_RE)) {
+    const v = parseNumber(m[0].replace(/[.,]$/, ''));
     if (v !== null) found.push({ v, i: m.index!, raw: m[0] });
   }
   const nums = found.filter(n => n.i >= afterIndex && !/^\d{8,}$/.test(n.raw)); // drop barcodes
-  for (let a = 0; a < nums.length; a++) {
-    for (let b = a + 1; b < nums.length; b++) {
-      for (let c = b + 1; c < nums.length; c++) {
-        const q = nums[a].v, p = nums[b].v, t = nums[c].v;
-        if (q > 0 && q < 100000 && Number.isInteger(q) && p > 0 && t > 0 && Math.abs(q * p - t) <= Math.max(2, t * 0.01)) {
-          return { quantity: q, unitPrice: p };
+  for (const f of VAT_FACTORS) {
+    for (let a = 0; a < nums.length; a++) {
+      for (let b = a + 1; b < nums.length; b++) {
+        for (let c = b + 1; c < nums.length; c++) {
+          const q = nums[a].v, p = nums[b].v, t = nums[c].v;
+          if (q > 0 && q < 100000 && Number.isInteger(q) && p >= 100 && t > 0 && Math.abs(q * p * f - t) <= Math.max(2, t * 0.005)) {
+            return { quantity: q, unitPrice: p };
+          }
         }
       }
     }
@@ -257,16 +347,18 @@ export function quantityOf(row: string, afterIndex = 0): { quantity?: number; un
 /** Rows that look like order lines (start with a running number and carry figures) but match nothing. */
 const looksLikeItemRow = (row: string) => /^\s*\d{1,3}[\s.)]/.test(row) && (row.match(NUM_RE) || []).length >= 3 && /[a-zA-ZÀ-ỹ]{3,}/.test(row);
 
-export function parsePoText(
-  lines: string[],
-  data: { customers: CustomerRecord[]; products: ProductRecord[]; aliases?: PoAlias[] },
-): Omit<PoDraft, 'source' | 'duplicateOf'> {
+export function parsePoText(lines: string[], data: PoMatchData): Omit<PoDraft, 'source' | 'duplicateOf'> {
   const text = lines.join('\n');
-  const buyer = findBuyerName(lines);
-  const taxCodes = [...text.matchAll(/(?:MST|mã\s*số\s*thuế|tax\s*code)[^\d]{0,15}(\d[\d\s-]{8,16}\d)/gi)].map(m => digits(m[1]));
-  const customer = matchCustomer({ name: buyer, taxCode: taxCodes[0], text }, data.customers);
+  const own = data.own || {};
+  const ownTax = new Set((own.taxCodes || []).map(digits));
+  const chain = findKnownBuyer(text);
+  const buyer = findBuyerName(lines) || chain?.name;
+  const taxCodes = [...text.matchAll(/(?:MST|mã\s*số\s*thuế|tax\s*(?:registration\s*)?(?:code|number|no\.?))[^\d]{0,15}(\d[\d\s-]{8,16}\d)/gi)]
+    .map(m => digits(m[1])).filter(t => !ownTax.has(t));
+  const customer = matchCustomer({ name: buyer, taxCode: taxCodes[0], text, chainKey: chain?.key, own }, data.customers);
   const { poDate, deliveryDate } = findDates(lines);
   const poNumber = findPoNumber(lines);
+  const deliveryAddress = findDeliveryAddress(lines);
 
   const out: PoDraftLine[] = [];
   const seen = new Set<string>();
@@ -276,22 +368,31 @@ export function parsePoText(
     if (hit) {
       if (seen.has(hit.productId)) continue; // same product printed twice (e.g. header + row)
       const p = data.products.find(x => x.id === hit.productId)!;
-      // Read figures after the product reference so the STT / code isn't taken as quantity.
-      const after = Math.max(0, ...[p.sku, p.barcode].filter(Boolean).map(c => row.indexOf(String(c)) + String(c).length));
-      const { quantity, unitPrice } = quantityOf(row, after > 0 ? after : 0);
+      // Read figures after the product reference (code / barcode) and after the start of
+      // its name, so the line number or the chain's item code isn't taken as the quantity.
+      const codeEnd = Math.max(0, ...[p.sku, p.barcode].filter(Boolean).map(c => { const i = row.indexOf(String(c)); return i < 0 ? 0 : i + String(c).length; }));
+      const nameStart = row.search(/\p{L}{2,}/u);
+      const { quantity, unitPrice } = quantityOf(row, Math.max(codeEnd, nameStart, 0));
       if (!quantity) continue;
       seen.add(hit.productId);
       out.push({ name: rowLabel(row) || p.name, quantity, unitPrice, productId: hit.productId, matchedBy: hit.matchedBy });
     } else if (looksLikeItemRow(row)) {
-      const { quantity, unitPrice } = quantityOf(row.replace(/^\s*\d{1,3}[\s.)]+/, ''));
-      if (quantity) out.push({ name: rowLabel(row), quantity, unitPrice });
+      const body = row.replace(/^\s*\d{1,3}[\s.)]+/, '');
+      const { quantity, unitPrice } = quantityOf(body, Math.max(0, body.search(/\p{L}{2,}/u)));
+      // Keep the code printed on the row (barcode / item code) so the user — and the alias memory — can use it.
+      const code = body.match(/\b\d{8,14}\b/)?.[0];
+      if (quantity) out.push({ name: rowLabel(row), quantity, unitPrice, ...(code ? { code } : {}) });
     }
   }
   const warnings: string[] = [];
   if (!out.length) warnings.push('Không nhận ra dòng sản phẩm nào — hãy thêm sản phẩm thủ công.');
-  if (!customer.matchedId) warnings.push(customer.candidates.length ? 'Chưa chắc chắn khách hàng — hãy chọn đúng khách.' : 'Không tìm thấy khách hàng khớp trong danh sách — hãy chọn khách hoặc tạo khách mới.');
+  if (!customer.matchedId) {
+    warnings.push(chain
+      ? `PO của ${chain.name} — ${customer.candidates.length ? 'có nhiều khách / chi nhánh trùng tên, hãy chọn đúng nơi nhận hàng' : `chưa có khách hàng "${chain.name}" trong danh sách, hãy chọn hoặc tạo khách mới`}.`
+      : customer.candidates.length ? 'Chưa chắc chắn khách hàng — hãy chọn đúng khách.' : 'Không tìm thấy khách hàng khớp trong danh sách — hãy chọn khách hoặc tạo khách mới.');
+  }
   if (!poNumber) warnings.push('Không đọc được số PO — hãy nhập tay.');
-  return { poNumber, poDate, expectedDeliveryDate: deliveryDate, customer, lines: out, warnings };
+  return { poNumber, poDate, expectedDeliveryDate: deliveryDate, deliveryAddress, buyerHint: chain?.name, customer, lines: out, warnings };
 }
 
 /** Text of a PDF as visual rows (items on the same baseline joined left → right). */
@@ -337,12 +438,17 @@ export const aiEnabled = () => process.env.AI_ENABLED === 'true' && !!process.en
 const AI_PROMPT = `Đây là đơn đặt hàng (PO / purchase order) khách hàng gửi cho nhà cung cấp.
 Trích xuất và trả về DUY NHẤT một JSON đúng dạng:
 {"customerName": string|null, "customerTaxCode": string|null, "poNumber": string|null,
- "poDate": "YYYY-MM-DD"|null, "deliveryDate": "YYYY-MM-DD"|null,
+ "poDate": "YYYY-MM-DD"|null, "deliveryDate": "YYYY-MM-DD"|null, "deliveryAddress": string|null,
  "lines": [{"code": string|null, "name": string, "unit": string|null, "quantity": number, "unitPrice": number|null}]}
-- customerName: bên MUA / đơn vị đặt hàng (không phải nhà cung cấp).
-- poDate: ngày đặt hàng / ngày lập PO. deliveryDate: ngày giao hàng yêu cầu.
-- code: mã hàng / mã vạch / SKU in trên dòng (nếu có).
-- quantity: số lượng đặt (số, không có dấu phân cách). Bỏ qua dòng tổng cộng, thuế, chiết khấu.`;
+- customerName: bên MUA / đơn vị đặt hàng — thường là chuỗi nhà thuốc / siêu thị (Pharmacity, Nhà thuốc An Khang, Long Châu…),
+  có thể chỉ nằm trong LOGO. KHÔNG lấy nhà cung cấp (mục "Supplier's information", "Tên NCC", "Chi nhánh NCC" — ví dụ Pure, MHK).
+  customerTaxCode: MST của bên mua (không lấy MST nằm trong phần nhà cung cấp).
+- poNumber: "PO number", "Mã đơn hàng", "Số PO"… (giữ nguyên, ví dụ PO000606361, 11943PO2612363984).
+- poDate: ngày đặt hàng / PO date. deliveryDate: ngày giao yêu cầu; nếu là khoảng "14/12 - 24/12" thì lấy ngày CUỐI (hạn giao).
+- deliveryAddress: địa chỉ / kho nhận hàng của bên mua ("Delivery address", "Kho NCC giao hàng", "Địa chỉ kho NCC giao").
+- code: mã vạch (barcode) nếu có, nếu không thì mã sản phẩm in trên dòng.
+- quantity: cột số lượng (Quantity / SL), số nguyên. unitPrice: đơn giá trước VAT (ưu tiên "đơn giá chiết khấu" nếu có).
+  Bỏ qua dòng tổng cộng, thuế, chiết khấu.`;
 
 export async function readPoWithAi(buf: Uint8Array): Promise<PoRaw | null> {
   const ai = getAi();
@@ -373,6 +479,7 @@ export async function readPoWithAi(buf: Uint8Array): Promise<PoRaw | null> {
       customerTaxCode: j.customerTaxCode ? digits(j.customerTaxCode) : undefined,
       poNumber: j.poNumber ? String(j.poNumber).trim().slice(0, 60) : undefined,
       poDate: date(j.poDate), deliveryDate: date(j.deliveryDate), lines,
+      deliveryAddress: j.deliveryAddress ? String(j.deliveryAddress).slice(0, 300) : undefined,
     };
   } catch (e: any) {
     log.warn('po ai read failed', { error: e.message });
@@ -381,8 +488,10 @@ export async function readPoWithAi(buf: Uint8Array): Promise<PoRaw | null> {
 }
 
 /** Turn what the AI read into a draft by matching it against master data. */
-export function draftFromRaw(raw: PoRaw, data: { customers: CustomerRecord[]; products: ProductRecord[]; aliases?: PoAlias[] }): Omit<PoDraft, 'source' | 'duplicateOf'> {
-  const customer = matchCustomer({ name: raw.customerName, taxCode: raw.customerTaxCode }, data.customers);
+export function draftFromRaw(raw: PoRaw, data: PoMatchData): Omit<PoDraft, 'source' | 'duplicateOf'> {
+  const chain = findKnownBuyer(raw.customerName || '');
+  const ownTax = new Set((data.own?.taxCodes || []).map(digits));
+  const customer = matchCustomer({ name: raw.customerName, taxCode: ownTax.has(digits(raw.customerTaxCode || '')) ? undefined : raw.customerTaxCode, chainKey: chain?.key, own: data.own }, data.customers);
   const lines = raw.lines.map(l => {
     const hit = matchProduct(l, data.products, data.aliases, customer.matchedId);
     return { ...l, productId: hit?.productId, matchedBy: hit?.matchedBy };
@@ -391,7 +500,7 @@ export function draftFromRaw(raw: PoRaw, data: { customers: CustomerRecord[]; pr
   if (!customer.matchedId) warnings.push(customer.candidates.length ? 'Chưa chắc chắn khách hàng — hãy chọn đúng khách.' : 'Không tìm thấy khách hàng khớp — hãy chọn khách hoặc tạo khách mới.');
   if (lines.some(l => !l.productId)) warnings.push(`${lines.filter(l => !l.productId).length} dòng chưa khớp sản phẩm — hãy chọn sản phẩm tương ứng.`);
   if (!raw.poNumber) warnings.push('Không đọc được số PO — hãy nhập tay.');
-  return { poNumber: raw.poNumber, poDate: raw.poDate, expectedDeliveryDate: raw.deliveryDate, customer, lines, warnings };
+  return { poNumber: raw.poNumber, poDate: raw.poDate, expectedDeliveryDate: raw.deliveryDate, deliveryAddress: raw.deliveryAddress, buyerHint: chain?.name || raw.customerName, customer, lines, warnings };
 }
 
 /** Same customer + same PO number already ordered (and not cancelled)? */
@@ -404,7 +513,7 @@ export function findDuplicatePo(orders: OrderRecord[], customerId: string | unde
 /** Full pipeline used by the route. */
 export async function parsePoPdf(
   buf: Uint8Array,
-  data: { customers: CustomerRecord[]; products: ProductRecord[]; orders: OrderRecord[]; aliases?: PoAlias[] },
+  data: PoMatchData & { orders: OrderRecord[] },
 ): Promise<PoDraft> {
   let draft: Omit<PoDraft, 'source' | 'duplicateOf'> | undefined;
   let source: PoDraft['source'] = 'text';

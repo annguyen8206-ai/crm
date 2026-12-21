@@ -145,6 +145,8 @@ export function OrderFormModal({
       setPoNumber(draft.poNumber || '');
       setPoDate(draft.poDate || '');
       if (draft.expectedDeliveryDate) setExpectedDeliveryDate(draft.expectedDeliveryDate);
+      // The PO's delivery address / receiving warehouse goes into the order note (editable).
+      if (draft.deliveryAddress) setNotes(n => (n.includes(draft.deliveryAddress!) ? n : [n, `Giao tới (theo PO): ${draft.deliveryAddress}`].filter(Boolean).join('\n')));
       if (!initialCustomerId && draft.customer.matchedId) setCustomerId(draft.customer.matchedId);
       let next: Line[] = [];
       for (const l of draft.lines) if (l.productId) next = addPoLine(next, l.productId, l.quantity, l.name);
