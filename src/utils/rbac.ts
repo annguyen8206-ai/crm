@@ -21,7 +21,7 @@ export const ROLE_CONFIGS: Record<RoleKey, RoleConfig> = {
     title: 'Ban Giám đốc / Quản trị hệ thống',
     description: 'Toàn quyền: báo cáo, khách hàng, đơn hàng, sản phẩm & bảng giá, kinh doanh, marketing, loyalty, cấu hình hệ thống.',
     defaultTab: 'dashboard',
-    allowedTabs: ['dashboard', 'customers', 'orders', 'products', 'inventory', 'sales', 'marketing', 'loyalty', 'care', 'inbox'],
+    allowedTabs: ['dashboard', 'customers', 'orders', 'commission', 'products', 'documents', 'inventory', 'sales', 'marketing', 'loyalty', 'care', 'inbox'],
     badge: 'bg-purple-100 text-purple-800 border-purple-200',
   },
   sales_manager: {
@@ -29,7 +29,7 @@ export const ROLE_CONFIGS: Record<RoleKey, RoleConfig> = {
     title: 'Quản lý kinh doanh (ASM/RSM)',
     description: 'Quản lý đội sales, duyệt đơn vượt hạn mức/chiết khấu, giao chỉ tiêu, theo dõi công nợ và KPI.',
     defaultTab: 'dashboard',
-    allowedTabs: ['dashboard', 'customers', 'orders', 'products', 'inventory', 'sales', 'loyalty', 'care', 'inbox'],
+    allowedTabs: ['dashboard', 'customers', 'orders', 'commission', 'products', 'documents', 'inventory', 'sales', 'loyalty', 'care', 'inbox'],
     badge: 'bg-indigo-100 text-indigo-800 border-indigo-200',
   },
   sales_rep: {
@@ -37,7 +37,7 @@ export const ROLE_CONFIGS: Record<RoleKey, RoleConfig> = {
     title: 'Nhân viên kinh doanh',
     description: 'Viếng thăm điểm bán theo tuyến, check-in, lên đơn, thu nợ, chăm sóc khách hàng được giao.',
     defaultTab: 'sales',
-    allowedTabs: ['dashboard', 'sales', 'customers', 'orders', 'products'],
+    allowedTabs: ['dashboard', 'sales', 'customers', 'orders', 'commission', 'products', 'documents'],
     badge: 'bg-blue-100 text-blue-800 border-blue-200',
   },
   accountant: {
@@ -45,7 +45,7 @@ export const ROLE_CONFIGS: Record<RoleKey, RoleConfig> = {
     title: 'Kế toán công nợ',
     description: 'Ghi nhận thanh toán, đối soát công nợ, duyệt đơn vượt hạn mức, báo cáo doanh thu, nhập xuất kho.',
     defaultTab: 'orders',
-    allowedTabs: ['dashboard', 'orders', 'customers', 'products', 'inventory'],
+    allowedTabs: ['dashboard', 'orders', 'commission', 'customers', 'products', 'documents', 'inventory'],
     badge: 'bg-emerald-100 text-emerald-800 border-emerald-200',
   },
   warehouse_keeper: {
@@ -53,7 +53,7 @@ export const ROLE_CONFIGS: Record<RoleKey, RoleConfig> = {
     title: 'Thủ kho',
     description: 'Nhập kho theo lô và hạn sử dụng, xuất huỷ, kiểm kê, theo dõi hàng cận date, xem đơn cần giao.',
     defaultTab: 'inventory',
-    allowedTabs: ['inventory', 'products', 'orders'],
+    allowedTabs: ['inventory', 'products', 'documents', 'orders'],
     badge: 'bg-amber-100 text-amber-800 border-amber-200',
   },
   cskh_sales_consultant: {
@@ -61,7 +61,7 @@ export const ROLE_CONFIGS: Record<RoleKey, RoleConfig> = {
     title: 'CSKH & Bán hàng online',
     description: 'Tư vấn, chốt đơn B2C qua Zalo/Facebook/hotline, xử lý khiếu nại, chăm sóc hội viên.',
     defaultTab: 'customers',
-    allowedTabs: ['dashboard', 'customers', 'orders', 'products', 'loyalty', 'care', 'inbox'],
+    allowedTabs: ['dashboard', 'customers', 'orders', 'commission', 'products', 'documents', 'loyalty', 'care', 'inbox'],
     badge: 'bg-teal-100 text-teal-800 border-teal-200',
   },
   marketing_lead: {
@@ -69,7 +69,7 @@ export const ROLE_CONFIGS: Record<RoleKey, RoleConfig> = {
     title: 'Marketing',
     description: 'Phân khúc RFM, chiến dịch Zalo/SMS, chương trình hội viên và nhắc mua lại.',
     defaultTab: 'marketing',
-    allowedTabs: ['dashboard', 'marketing', 'loyalty', 'customers', 'products'],
+    allowedTabs: ['dashboard', 'marketing', 'loyalty', 'customers', 'products', 'documents'],
     badge: 'bg-pink-100 text-pink-800 border-pink-200',
   },
   viewer: {

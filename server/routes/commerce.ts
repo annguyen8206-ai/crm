@@ -21,6 +21,8 @@ import { planReturn, applyReturnToOrder, POINT_VALUE_VND, grossMargin, type Marg
 import { companyInfo } from '../brand';
 import { buildInvoicePayload, issueEInvoice } from '../integrations/einvoice';
 import { dayOf, codeDay } from '../dates';
+import { findDuplicatePo } from '../po-import';
+import { rememberPoAliases, autoSendNewOrder } from './order-extras';
 
 const nowIso = () => new Date().toISOString();
 const actor = (req: Request) => req.authUser?.name || 'Hệ thống';
@@ -115,6 +117,8 @@ export function recordOrderPayment(
   o.payments.push({ id: `pay-${Date.now()}-${Math.floor(Math.random() * 1000)}`, amount: applied, method, reference, at, by });
   o.paidAmount += applied;
   o.paymentStatus = paymentStatusOf(o.total, o.paidAmount);
+  // 100% paid → the sales commission is earned from this moment.
+  if (o.paymentStatus === 'Đã thanh toán' && !o.paidInFullAt) o.paidInFullAt = at;
   o.updatedAt = at;
   creditPoints(o);
   recomputeCustomer(o.customerId);
@@ -606,6 +610,11 @@ export function registerCommerceRoutes(app: Express): void {
     if (!canAccessBranch(req, c.branchId)) return res.status(403).json({ error: 'Khách hàng thuộc chi nhánh khác' });
     if (c.status === 'Ngừng giao dịch') return res.status(400).json({ error: 'Khách hàng đã ngừng giao dịch' });
 
+    const poNumber = str(body.poNumber, 60);
+    const dupPo = findDuplicatePo(dbStore.orders, c.id, poNumber);
+    if (dupPo && !body.allowDuplicatePo) {
+      return res.status(409).json({ error: `PO ${poNumber} của khách này đã lên đơn ${dupPo.code}`, duplicateOf: { orderId: dupPo.id, code: dupPo.code } });
+    }
     const priced = priceOrder(req, c, body);
     if ('error' in priced) return res.status(400).json({ error: priced.error });
     const { items, totals, promotionCode, promotionDiscount, pointsRedeemed, pointsDiscount, reasons, warehouseId } = priced;
@@ -636,6 +645,8 @@ export function registerCommerceRoutes(app: Express): void {
       deliveryAddress: str(body.deliveryAddress) || c.address,
       expectedDeliveryDate: str(body.expectedDeliveryDate, 10),
       visitId: str(body.visitId, 80),
+      poNumber,
+      poDate: /^\d{4}-\d{2}-\d{2}$/.test(String(body.poDate || '')) ? String(body.poDate) : undefined,
       notes: str(body.notes, 2000),
       createdBy: actor(req),
       createdAt,
@@ -671,6 +682,8 @@ export function registerCommerceRoutes(app: Express): void {
       if (v) v.orderId = o.id;
     }
     recomputeCustomer(c.id);
+    if (poNumber) rememberPoAliases(c.id, body.poAliases);
+    autoSendNewOrder(o, actor(req));
     res.status(201).json({ success: true, order: o, needsApproval: finalReasons.length > 0 });
   });
 
@@ -710,6 +723,8 @@ export function registerCommerceRoutes(app: Express): void {
     if ('expectedDeliveryDate' in body) o.expectedDeliveryDate = str(body.expectedDeliveryDate, 10);
     if ('notes' in body) o.notes = str(body.notes, 2000);
     if ('channel' in body && str(body.channel)) o.channel = str(body.channel)!;
+    if ('poNumber' in body) o.poNumber = str(body.poNumber, 60);
+    if ('poDate' in body) o.poDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body.poDate || '')) ? String(body.poDate) : undefined;
 
     const reasons = approvalReasons(c, c.outstandingDebt || 0, {
       items, ...totals, paidAmount: o.paidAmount, discountAmount: Math.max(0, totals.discountAmount - promotionDiscount - pointsDiscount),

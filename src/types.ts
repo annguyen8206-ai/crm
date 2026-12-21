@@ -24,7 +24,9 @@ export type ActiveTab =
   | 'marketing'
   | 'loyalty'
   | 'care'
-  | 'inbox';
+  | 'inbox'
+  | 'documents'
+  | 'commission';
 
 export interface Branch {
   id: BranchId;

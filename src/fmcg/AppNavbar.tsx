@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   LayoutDashboard, Users, ShoppingCart, Package, Briefcase, Megaphone, Award, Headphones, MessageSquare,
-  Bell, LogOut, UserCog, Building2, Plug, ChevronDown, Warehouse,
+  Bell, LogOut, UserCog, Building2, Plug, ChevronDown, Warehouse, BadgePercent, FileCheck2,
 } from 'lucide-react';
 import type { ActiveTab, Branch, BranchId, CurrentUser } from '../types';
 import { getRoleConfig } from '../utils/rbac';
@@ -11,7 +11,9 @@ export const NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: React.Compon
   { id: 'customers', label: 'Khách hàng', icon: Users },
   { id: 'orders', label: 'Đơn hàng & Công nợ', icon: ShoppingCart },
   { id: 'sales', label: 'Kinh doanh', icon: Briefcase },
+  { id: 'commission', label: 'Hoa hồng', icon: BadgePercent },
   { id: 'products', label: 'Sản phẩm', icon: Package },
+  { id: 'documents', label: 'Hồ sơ SP', icon: FileCheck2 },
   { id: 'inventory', label: 'Kho hàng', icon: Warehouse },
   { id: 'marketing', label: 'Marketing', icon: Megaphone },
   { id: 'loyalty', label: 'Hội viên', icon: Award },

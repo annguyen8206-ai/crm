@@ -27,6 +27,7 @@ import { registerCommerceRoutes } from "./server/routes/commerce";
 import { registerPromotionRoutes } from "./server/routes/promotions";
 import { registerExportRoutes } from "./server/routes/export";
 import { registerInventoryRoutes } from "./server/routes/inventory";
+import { registerOrderExtraRoutes } from "./server/routes/order-extras";
 
 dotenv.config();
 
@@ -149,6 +150,7 @@ export async function createApp(opts: { serveClient?: boolean } = {}): Promise<e
   registerInboxRoutes(app);
   registerCollectionRoutes(app);
   registerCommerceRoutes(app);
+  registerOrderExtraRoutes(app);
   registerPromotionRoutes(app);
   registerInventoryRoutes(app);
   registerExportRoutes(app);

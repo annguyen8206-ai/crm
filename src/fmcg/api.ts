@@ -37,6 +37,22 @@ export interface StockRow {
   minStock?: number; reorderQty?: number;
 }
 export interface PromotionOffer { code: string; name: string; discount: number; summary: string; giftItems: OrderItem[] }
+import type { PoDraft } from '../../server/po-import';
+import type { ZaloRecipient } from '../../server/integrations/zalo-notify';
+import type { CommissionPolicy, CommissionRow, CommissionPayout } from '../../server/commission';
+import type { ProductDocument, OrderZaloSend } from '../../server/commerce-types';
+export type { PoDraft, ZaloRecipient, CommissionPolicy, CommissionRow, CommissionPayout, ProductDocument, OrderZaloSend };
+export interface StockCheck {
+  warehouseId: string; warehouseName: string; full: boolean; summary: string;
+  lines: Array<{ productId: string; sku?: string; name?: string; unit?: string; requested: number; available: number; short: number; otherWarehouses: number }>;
+}
+export interface ZaloInfo {
+  text: string; textNoPrices: string; recipients: ZaloRecipient[];
+  status: { configured: boolean; mode: 'live' | 'simulated'; provider?: string; detail?: string };
+  customer: { viaOa: boolean; oaFollower: boolean; zaloLink?: string };
+  sends: OrderZaloSend[];
+}
+export interface CommissionRepRow { salesRep: string; earnedBase: number; rate?: number; earned: number; paidOut: number; unpaid: number; pendingEstimate: number; pendingOrders: number }
 
 const qs = (params?: Record<string, unknown>) => {
   const q = new URLSearchParams();
@@ -48,9 +64,10 @@ const post = (body: unknown) => ({ method: 'POST', body: JSON.stringify(body ?? 
 const put = (body: unknown) => ({ method: 'PUT', body: JSON.stringify(body ?? {}) });
 
 export interface OrderInput {
-  items: Array<{ productId: string; quantity: number; discountPercent?: number; unitPrice?: number }>;
+  items: Array<{ productId: string; quantity: number; discountPercent?: number; unitPrice?: number; requestedQty?: number }>;
   discountAmount?: number; shippingFee?: number; channel?: string; salesRep?: string; notes?: string;
   deliveryAddress?: string; expectedDeliveryDate?: string; promotionCode?: string; redeemPoints?: number; warehouseId?: string;
+  poNumber?: string; poDate?: string;
 }
 
 export interface CustomerDetail {
@@ -92,7 +109,10 @@ export const crm = {
   },
   orders: {
     list: (p?: Record<string, string | number | undefined>) => request<{ orders: Order[]; total: number }>(`/orders${qs({ limit: 2000, ...p })}`),
-    create: (data: OrderInput & { customerId: string; visitId?: string; payment?: { amount: number; method: string; reference?: string } }) =>
+    create: (data: OrderInput & {
+      customerId: string; visitId?: string; payment?: { amount: number; method: string; reference?: string };
+      allowDuplicatePo?: boolean; poAliases?: Array<{ raw: string; productId: string }>;
+    }) =>
       request<{ order: Order; needsApproval: boolean }>('/orders', post(data)),
     update: (id: string, data: OrderInput) => request<{ order: Order; needsApproval: boolean }>(`/orders/${id}`, put(data)),
     approve: (id: string) => request<{ order: Order }>(`/orders/${id}/approve`, post({})),
@@ -104,6 +124,39 @@ export const crm = {
     einvoice: (id: string, data: { buyerName?: string; taxCode?: string; address?: string; email?: string }) =>
       request<{ order: Order }>(`/orders/${id}/einvoice`, post(data)),
     pay: (id: string, amount: number, method: string, reference?: string) => request<{ order: Order }>(`/orders/${id}/payments`, post({ amount, method, reference })),
+    /** Read a customer PO (PDF) into a draft — nothing is saved. */
+    parsePo: async (file: File) => {
+      const token = localStorage.getItem('vitcrm_access_token');
+      const res = await fetch('/api/orders/parse-po', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/pdf', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: file,
+      });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Không đọc được PO (${res.status})`);
+      return (await res.json()) as { draft: PoDraft };
+    },
+    stockCheck: (data: { customerId?: string; warehouseId?: string; items: Array<{ productId: string; quantity: number }> }) =>
+      request<StockCheck>('/orders/stock-check', post(data)),
+    zalo: (id: string) => request<ZaloInfo>(`/orders/${id}/zalo`),
+    sendZalo: (id: string, data: { recipientId?: string; to?: 'customer'; text?: string; manual?: boolean; target?: string }) =>
+      request<{ success: boolean; mode?: string; order: Order }>(`/orders/${id}/zalo`, post(data)),
+  },
+  zaloRecipients: {
+    list: () => request<{ recipients: ZaloRecipient[] }>('/zalo-recipients'),
+    save: (items: ZaloRecipient[]) => request<{ recipients: ZaloRecipient[] }>('/zalo-recipients', put({ items })),
+  },
+  productDocs: {
+    list: (productId?: string) => request<{ documents: ProductDocument[] }>(`/product-documents${qs({ productId })}`),
+    create: (data: Partial<ProductDocument>) => request<{ document: ProductDocument }>('/product-documents', post(data)),
+    update: (id: string, data: Partial<ProductDocument>) => request<{ document: ProductDocument }>(`/product-documents/${id}`, put(data)),
+    remove: (id: string) => request<{ success: boolean }>(`/product-documents/${id}`, { method: 'DELETE' }),
+  },
+  commission: {
+    report: (month: string, salesRep?: string) => request<{
+      month: string; policy: CommissionPolicy; scope: 'all' | 'mine'; rows: CommissionRow[]; byRep: CommissionRepRow[]; payouts: CommissionPayout[];
+    }>(`/commission${qs({ month, salesRep })}`),
+    savePolicy: (p: CommissionPolicy) => request<{ policy: CommissionPolicy }>('/commission/policy', put(p)),
+    payout: (salesRep: string, month: string, note?: string) => request<{ payout: CommissionPayout }>('/commission/payouts', post({ salesRep, month, note })),
   },
   receivables: () => request<{
     rows: ReceivableRow[]; total: number; overdue: number;

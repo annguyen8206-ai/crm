@@ -142,6 +142,38 @@ export interface OrderItem {
   isGift?: boolean;
   /** Units already given back on partial returns (quantity is what the customer keeps). */
   returnedQty?: number;
+  /** Quantity the customer's PO asked for, when more than was delivered (giao thiếu so với PO). */
+  requestedQty?: number;
+}
+
+/** A Zalo message sent about an order (to a group, a staff member or the customer). */
+export interface OrderZaloSend {
+  at: string;
+  by?: string;
+  target: string;            // recipient label: "Nhóm Kho HCM", "Khách hàng", ...
+  mode: 'live' | 'simulated' | 'manual';
+  ok: boolean;
+  error?: string;
+}
+
+/** Product compliance paper: hồ sơ tự công bố, phiếu kiểm nghiệm (COA), giấy phép... */
+export type ProductDocType = 'Hồ sơ công bố' | 'Phiếu kiểm nghiệm' | 'Giấy chứng nhận' | 'Khác';
+export const PRODUCT_DOC_TYPES: ProductDocType[] = ['Hồ sơ công bố', 'Phiếu kiểm nghiệm', 'Giấy chứng nhận', 'Khác'];
+export interface ProductDocument {
+  id: string;
+  productId: string;
+  docType: ProductDocType;
+  docNo?: string;            // số công bố / số phiếu
+  lotNo?: string;            // phiếu kiểm nghiệm thường theo lô
+  issuer?: string;           // cơ quan / phòng thí nghiệm cấp
+  issuedDate?: string;       // YYYY-MM-DD
+  expiryDate?: string;       // YYYY-MM-DD (hết hiệu lực)
+  fileId?: string;           // file_attachments.id (entity 'product')
+  filename?: string;
+  note?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface OrderReturn {
@@ -220,6 +252,12 @@ export interface OrderRecord {
   editedBy?: string;
   /** Lots the goods were issued from (FEFO) — lot traceability; unitCost = lot cost at issue. */
   lotAllocations?: Array<{ productId: string; lotId: string; lotNo: string; expiryDate?: string; qty: number; unitCost?: number }>;
+  /** Customer purchase order (PO) this order was raised from. */
+  poNumber?: string;
+  poDate?: string;           // YYYY-MM-DD — ngày đặt hàng trên PO
+  /** When the order reached 100% paid — the moment sales commission is earned. */
+  paidInFullAt?: string;
+  zaloSends?: OrderZaloSend[];
   notes?: string;
   createdBy?: string;
   createdAt: string;         // ISO

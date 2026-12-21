@@ -21,6 +21,8 @@ const InventoryView = lazy(() => import('./fmcg/InventoryView').then(m => ({ def
 const SalesView = lazy(() => import('./fmcg/SalesView').then(m => ({ default: m.SalesView })));
 const MarketingView = lazy(() => import('./fmcg/MarketingView').then(m => ({ default: m.MarketingView })));
 const LoyaltyView = lazy(() => import('./fmcg/LoyaltyView').then(m => ({ default: m.LoyaltyView })));
+const ProductDocsView = lazy(() => import('./fmcg/ProductDocsView').then(m => ({ default: m.ProductDocsView })));
+const CommissionView = lazy(() => import('./fmcg/CommissionView').then(m => ({ default: m.CommissionView })));
 const CareView = lazy(() => import('./fmcg/CareView').then(m => ({ default: m.CareView })));
 const OmnichannelInboxView = lazy(() => import('./components/OmnichannelInboxView').then(m => ({ default: m.OmnichannelInboxView })));
 const StaffAdminModal = lazy(() => import('./fmcg/AdminModals').then(m => ({ default: m.StaffAdminModal })));
@@ -249,6 +251,8 @@ export default function App() {
               {activeTab === 'customers' && <CustomersView {...viewProps} />}
               {activeTab === 'orders' && <OrdersView {...viewProps} />}
               {activeTab === 'products' && <ProductsView {...viewProps} />}
+              {activeTab === 'documents' && <ProductDocsView {...viewProps} />}
+              {activeTab === 'commission' && <CommissionView {...viewProps} />}
               {activeTab === 'inventory' && <InventoryView {...viewProps} />}
               {activeTab === 'sales' && <SalesView {...viewProps} />}
               {activeTab === 'marketing' && <MarketingView {...viewProps} />}

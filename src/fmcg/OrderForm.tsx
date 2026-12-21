@@ -1,13 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Plus, Trash2, AlertTriangle, Search } from 'lucide-react';
-import { crm, type Customer, type Product, type Order, type PromotionOffer, type Warehouse } from './api';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Plus, Trash2, AlertTriangle, Search, FileUp, CheckCircle2, PackageX } from 'lucide-react';
+import { crm, type Customer, type Product, type Order, type PromotionOffer, type Warehouse, type PoDraft, type StockCheck } from './api';
+import { apiClient } from '../utils/apiClient';
 import { ScanInput } from './ScanInput';
 import {
   Modal, Field, Input, Select, Textarea, MoneyInput, Button, Badge, TypeBadge,
   vnd, PRICE_TIER_LABELS, ORDER_CHANNELS, PAYMENT_METHODS, useAction,
 } from './ui';
 
-interface Line { productId: string; quantity: number; discountPercent: number }
+/** requestedQty = quantity on the customer's PO; poRaw = how the PO named the product (remembered for next time). */
+interface Line { productId: string; quantity: number; discountPercent: number; requestedQty?: number; poRaw?: string }
+interface UnmatchedLine { raw: string; quantity: number; code?: string }
 
 const DISCOUNT_LIMIT = 10; // mirrors DISCOUNT_APPROVAL_PERCENT default on the server
 const POINT_VALUE = 100;   // mirrors LOYALTY_POINT_VALUE default on the server (đ per point)
@@ -38,13 +41,24 @@ export function OrderFormModal({
   const [offers, setOffers] = useState<PromotionOffer[]>([]);
   // '' = none chosen yet (auto-pick the best), 'NONE' = rep explicitly declined.
   const [promoChoice, setPromoChoice] = useState('');
+  // Customer PO (đơn đặt hàng của khách)
+  const [poNumber, setPoNumber] = useState('');
+  const [poDate, setPoDate] = useState('');
+  const [poFile, setPoFile] = useState<File | null>(null);
+  const [poDraft, setPoDraft] = useState<PoDraft | null>(null);
+  const [unmatched, setUnmatched] = useState<UnmatchedLine[]>([]);
+  const [importing, setImporting] = useState(false);
+  const [allowDupPo, setAllowDupPo] = useState(false);
+  const [stock, setStock] = useState<StockCheck | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   const { busy, run } = useAction(notify);
 
   useEffect(() => {
     if (!open) return;
     const e = editOrder;
+    setPoNumber(e?.poNumber || ''); setPoDate(e?.poDate || ''); setPoFile(null); setPoDraft(null); setUnmatched([]); setAllowDupPo(false); setStock(null);
     setCustomerId(e?.customerId || initialCustomerId || '');
-    setLines(e ? e.items.filter(i => !i.isGift).map(i => ({ productId: i.productId, quantity: i.quantity, discountPercent: i.discountPercent })) : []);
+    setLines(e ? e.items.filter(i => !i.isGift).map(i => ({ productId: i.productId, quantity: i.quantity, discountPercent: i.discountPercent, requestedQty: i.requestedQty })) : []);
     setDiscountAmount(e ? Math.max(0, e.discountAmount - (e.promotionDiscount || 0) - (e.pointsDiscount || 0)) : 0);
     setShippingFee(e?.shippingFee || 0); setNotes(e?.notes || ''); setPayNow(0); setCustomerQuery('');
     setExpectedDeliveryDate(e?.expectedDeliveryDate || '');
@@ -114,16 +128,92 @@ export function OrderFormModal({
       : [...prev, { productId, quantity: 1, discountPercent: 0 }]);
   };
 
+  /** Add a PO line (merging with a line of the same product). */
+  const addPoLine = (prev: Line[], productId: string, qty: number, raw?: string): Line[] => {
+    const i = prev.findIndex(l => l.productId === productId);
+    if (i < 0) return [...prev, { productId, quantity: qty, requestedQty: qty, discountPercent: 0, poRaw: raw }];
+    return prev.map((l, j) => (j === i ? { ...l, quantity: l.quantity + qty, requestedQty: (l.requestedQty || l.quantity) + qty } : l));
+  };
+
+  const importPo = async (file: File) => {
+    if (file.type && file.type !== 'application/pdf') return notify('Chọn tệp PDF đơn đặt hàng (PO)');
+    setImporting(true);
+    try {
+      const { draft } = await crm.orders.parsePo(file);
+      setPoFile(file);
+      setPoDraft(draft);
+      setPoNumber(draft.poNumber || '');
+      setPoDate(draft.poDate || '');
+      if (draft.expectedDeliveryDate) setExpectedDeliveryDate(draft.expectedDeliveryDate);
+      if (!initialCustomerId && draft.customer.matchedId) setCustomerId(draft.customer.matchedId);
+      let next: Line[] = [];
+      for (const l of draft.lines) if (l.productId) next = addPoLine(next, l.productId, l.quantity, l.name);
+      setLines(next);
+      setUnmatched(draft.lines.filter(l => !l.productId).map(l => ({ raw: l.name, quantity: l.quantity, code: l.code })));
+      setAllowDupPo(false);
+      const matched = draft.lines.filter(l => l.productId).length;
+      notify(`Đã đọc PO${draft.poNumber ? ` ${draft.poNumber}` : ''}${draft.source === 'ai' ? ' (AI)' : ''}: ${matched}/${draft.lines.length} dòng khớp sản phẩm — kiểm tra lại trước khi tạo đơn`);
+    } catch (e: any) {
+      notify(e.message);
+    } finally {
+      setImporting(false);
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+
+  // Stock check against what the PO asked for (debounced) — shows whether the PO can ship in full.
+  const stockKey = JSON.stringify(lines.map(l => [l.productId, Math.max(l.requestedQty || 0, l.quantity)]));
+  useEffect(() => {
+    if (!open || !customer || !lines.length) { setStock(null); return; }
+    const t = setTimeout(() => {
+      crm.orders.stockCheck({
+        customerId: customer.id, warehouseId: warehouseId || undefined,
+        items: lines.map(l => ({ productId: l.productId, quantity: Math.max(l.requestedQty || 0, l.quantity) })),
+      }).then(setStock).catch(() => setStock(null));
+    }, 400);
+    return () => clearTimeout(t);
+  }, [open, customer?.id, warehouseId, stockKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const stockOf = (productId: string) => stock?.lines.find(s => s.productId === productId);
+
+  /** Short PO → deliver what is in stock now; the rest stays recorded as "thiếu so với PO". */
+  const shipAvailable = () => {
+    if (!stock) return;
+    const gone: string[] = [];
+    const next = lines.flatMap(l => {
+      const s = stockOf(l.productId);
+      const want = Math.max(l.requestedQty || 0, l.quantity);
+      if (!s || s.available >= want) return [l];
+      if (s.available <= 0) { gone.push(`${s.sku || ''} ${s.name || ''} (PO ${want})`.trim()); return []; }
+      return [{ ...l, quantity: s.available, requestedQty: want }];
+    });
+    setLines(next);
+    if (gone.length) setNotes(n => [n, `Hết hàng, chưa giao: ${gone.join('; ')}`].filter(Boolean).join('\n'));
+    notify('Đã chỉnh số lượng giao theo tồn kho hiện có');
+  };
+  /** "tồn 12" (green) / "tồn 3 · thiếu 5" (red), plus the PO quantity when it differs. */
+  const lineStock = (l: Line) => {
+    const s = stockOf(l.productId);
+    const p = products.find(x => x.id === l.productId);
+    const po = l.requestedQty && l.requestedQty !== l.quantity ? <span className="text-blue-700 font-semibold"> · PO {l.requestedQty}</span> : null;
+    if (!s) return <>{typeof p?.stock === 'number' ? `tồn ${p.stock}` : ''}{po}</>;
+    const ok = s.available >= l.quantity;
+    return <><span className={ok ? 'text-emerald-700' : 'text-rose-600 font-semibold'}>{ok ? `tồn ${s.available}` : `tồn ${s.available} · thiếu ${l.quantity - s.available}`}</span>{po}</>;
+  };
+  const restorePoQty = () => setLines(ls => ls.map(l => (l.requestedQty ? { ...l, quantity: l.requestedQty } : l)));
+
   const submit = async () => {
     if (!customer) return notify('Chọn khách hàng');
     if (!lines.length) return notify('Thêm ít nhất 1 sản phẩm');
+    if (unmatched.length) return notify(`Còn ${unmatched.length} dòng PO chưa chọn sản phẩm — chọn hoặc bấm "Bỏ qua"`);
     const input = {
-      items: lines.map(l => ({ productId: l.productId, quantity: l.quantity, discountPercent: l.discountPercent })),
+      items: lines.map(l => ({ productId: l.productId, quantity: l.quantity, discountPercent: l.discountPercent, requestedQty: l.requestedQty })),
       discountAmount, shippingFee, channel, notes: notes || undefined,
       expectedDeliveryDate: expectedDeliveryDate || undefined,
       promotionCode: promo?.code,
       redeemPoints: pointsUsable || undefined,
       warehouseId: warehouseId || undefined,
+      poNumber: poNumber.trim() || undefined,
+      poDate: poDate || undefined,
     };
     if (editOrder) {
       const r = await run(() => crm.orders.update(editOrder.id, input));
@@ -139,8 +229,12 @@ export function OrderFormModal({
     const r = await run(() => crm.orders.create({
       ...input, customerId: customer.id, visitId,
       payment: payAmount > 0 ? { amount: payAmount, method: payMethod } : undefined,
+      allowDuplicatePo: allowDupPo || undefined,
+      poAliases: lines.filter(l => l.poRaw).map(l => ({ raw: l.poRaw!, productId: l.productId })),
     }));
     if (r) {
+      // Keep the customer's PO file with the order.
+      if (poFile) apiClient.files.upload('order', r.order.id, poFile).catch(e => notify(`Đơn đã tạo nhưng chưa lưu được file PO: ${e.message}`));
       notify(r.needsApproval ? `Đã tạo đơn ${r.order.code} — đang chờ quản lý duyệt` : `Đã tạo đơn ${r.order.code}`);
       onCreated(r.order);
       onClose();
@@ -162,8 +256,33 @@ export function OrderFormModal({
       }
     >
       <div className="space-y-4">
+        {!editOrder && (
+          <div className="flex flex-wrap items-center gap-2 bg-blue-50 border border-blue-200 rounded-xl px-3 py-2.5">
+            <FileUp className="w-4 h-4 text-blue-700 shrink-0" />
+            <span className="text-sm text-blue-900"><b>Nhập từ PO (PDF)</b> <span className="text-blue-800/80">— tự lấy khách hàng, số PO, ngày đặt, sản phẩm & số lượng; sửa lại được trước khi tạo đơn</span></span>
+            <input ref={fileRef} type="file" accept="application/pdf,.pdf" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) void importPo(f); }} />
+            <Button variant="secondary" className="ml-auto" disabled={importing} onClick={() => fileRef.current?.click()}>{importing ? 'Đang đọc PO…' : poFile ? 'Chọn PO khác' : 'Chọn file PO'}</Button>
+            {poFile && <div className="w-full text-xs text-slate-600">📎 {poFile.name}{poDraft ? ` · đọc bằng ${poDraft.source === 'ai' ? 'AI' : 'lớp chữ PDF'}` : ''} · file sẽ được lưu kèm đơn</div>}
+            {!!poDraft?.warnings.length && <ul className="w-full text-xs text-amber-800 list-disc pl-5">{poDraft.warnings.map(w => <li key={w}>{w}</li>)}</ul>}
+            {poDraft?.duplicateOf && (
+              <label className="w-full text-xs text-slate-700 flex items-center gap-1.5">
+                <input type="checkbox" checked={allowDupPo} onChange={e => setAllowDupPo(e.target.checked)} />
+                Vẫn tạo đơn mới cho PO này (ví dụ giao bổ sung phần còn thiếu của đơn {poDraft.duplicateOf.code})
+              </label>
+            )}
+          </div>
+        )}
         {!customer ? (
           <Field label="Khách hàng" required>
+            {poDraft && poDraft.customer.candidates.length > 0 && (
+              <div className="mb-2 text-xs text-slate-600">
+                Gợi ý theo PO{poDraft.customer.raw ? <> (“{poDraft.customer.raw}”)</> : ''}:
+                <div className="flex flex-wrap gap-1.5 mt-1">
+                  {poDraft.customer.candidates.map(c => <button key={c.id} onClick={() => setCustomerId(c.id)} className="px-2 py-1 rounded-lg border border-blue-200 bg-white text-blue-700 font-semibold hover:bg-blue-50 cursor-pointer">{c.name} · {c.code}</button>)}
+                </div>
+              </div>
+            )}
+            {poDraft && !poDraft.customer.candidates.length && poDraft.customer.raw && <div className="mb-2 text-xs text-amber-800">PO ghi khách “{poDraft.customer.raw}” — chưa có trong danh sách, tìm hoặc tạo khách mới.</div>}
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <Input autoFocus placeholder="Tìm theo tên, SĐT, mã khách hàng…" value={customerQuery} onChange={e => setCustomerQuery(e.target.value)} className="pl-9" />
@@ -198,6 +317,32 @@ export function OrderFormModal({
 
         {customer && (
           <>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <Field label="Số PO của khách" hint="Để trống nếu không có PO"><Input value={poNumber} onChange={e => setPoNumber(e.target.value)} placeholder="VD: PO-2026-0153" /></Field>
+              <Field label="Ngày đặt hàng (theo PO)"><Input type="date" value={poDate} onChange={e => setPoDate(e.target.value)} /></Field>
+            </div>
+
+            {unmatched.length > 0 && (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-2">
+                <div className="text-sm font-bold text-amber-900">{unmatched.length} dòng trên PO chưa khớp sản phẩm — chọn sản phẩm tương ứng (CRM sẽ nhớ cho lần sau)</div>
+                {unmatched.map((u, i) => (
+                  <div key={i} className="grid sm:grid-cols-[1fr_260px_auto] gap-2 items-center text-sm">
+                    <div className="min-w-0"><div className="truncate font-medium" title={u.raw}>{u.raw}</div><div className="text-xs text-amber-800">SL theo PO: {u.quantity}{u.code ? ` · mã ${u.code}` : ''}</div></div>
+                    <Select value="" onChange={e => {
+                      const pid = e.target.value;
+                      if (!pid) return;
+                      setLines(ls => addPoLine(ls, pid, u.quantity, u.raw));
+                      setUnmatched(us => us.filter((_, j) => j !== i));
+                    }}>
+                      <option value="">— Chọn sản phẩm —</option>
+                      {products.map(p => <option key={p.id} value={p.id}>{p.sku} · {p.name}</option>)}
+                    </Select>
+                    <button onClick={() => setUnmatched(us => us.filter((_, j) => j !== i))} className="text-xs font-bold text-slate-500 hover:text-rose-600 cursor-pointer">Bỏ qua</button>
+                  </div>
+                ))}
+              </div>
+            )}
+
             <div>
               <div className="mb-2"><ScanInput products={products} notify={notify} onProduct={p => addProduct(p.id)} id="order-scan" /></div>
               <div className="flex items-end gap-2 mb-2">
@@ -213,7 +358,7 @@ export function OrderFormModal({
                   {priced.map((l, i) => (
                     <li key={l.productId} className="p-3 space-y-2">
                       <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0"><div className="font-semibold text-sm">{l.product?.name}</div><div className="text-[11px] text-slate-400">{l.product?.sku} · {vnd(l.unitPrice)}/{l.product?.unit}{typeof l.product?.stock === 'number' ? ` · tồn ${l.product.stock}` : ''}</div></div>
+                        <div className="min-w-0"><div className="font-semibold text-sm">{l.product?.name}</div><div className="text-[11px] text-slate-400">{l.product?.sku} · {vnd(l.unitPrice)}/{l.product?.unit} · {lineStock(l)}</div></div>
                         <button onClick={() => setLines(ls => ls.filter((_, j) => j !== i))} className="p-2 -m-1 text-slate-400 hover:text-rose-600 cursor-pointer" aria-label={`Xoá ${l.product?.name}`}><Trash2 className="w-4 h-4" /></button>
                       </div>
                       <div className="grid grid-cols-[1fr_1fr_auto] gap-2 items-end">
@@ -244,7 +389,7 @@ export function OrderFormModal({
                     <tbody className="divide-y divide-slate-100">
                       {priced.map((l, i) => (
                         <tr key={l.productId}>
-                          <td className="px-3 py-2"><div className="font-semibold">{l.product?.name}</div><div className="text-[11px] text-slate-400">{l.product?.sku} · {l.product?.unit}{typeof l.product?.stock === 'number' ? ` · tồn ${l.product.stock}` : ''}</div></td>
+                          <td className="px-3 py-2"><div className="font-semibold">{l.product?.name}</div><div className="text-[11px] text-slate-400">{l.product?.sku} · {l.product?.unit} · {lineStock(l)}</div></td>
                           <td className="px-2 py-2"><Input type="number" min={1} value={l.quantity} onChange={e => setLines(ls => ls.map((x, j) => (j === i ? { ...x, quantity: Math.max(1, Number(e.target.value) || 1) } : x)))} className="text-center" /></td>
                           <td className="px-2 py-2"><Input type="number" min={0} max={100} value={l.discountPercent} onChange={e => setLines(ls => ls.map((x, j) => (j === i ? { ...x, discountPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)) } : x)))} className="text-center" /></td>
                           <td className="px-3 py-2 text-right tabular-nums">{vnd(l.unitPrice)}</td>
@@ -270,6 +415,30 @@ export function OrderFormModal({
                 <div className="border border-dashed border-slate-300 rounded-xl py-6 text-center text-sm text-slate-400 flex items-center justify-center gap-2"><Plus className="w-4 h-4" />Chọn sản phẩm để thêm vào đơn</div>
               )}
             </div>
+
+            {stock && lines.length > 0 && (() => {
+              const shippable = lines.every(l => (stockOf(l.productId)?.available ?? 0) >= l.quantity);
+              const shortLines = stock.lines.filter(s => s.short > 0);
+              const underPo = lines.filter(l => l.requestedQty && l.quantity < l.requestedQty);
+              const tone = stock.full ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : shippable ? 'bg-amber-50 border-amber-200 text-amber-900' : 'bg-rose-50 border-rose-200 text-rose-900';
+              return (
+                <div className={`rounded-xl p-3 text-sm border ${tone}`}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {stock.full ? <CheckCircle2 className="w-4 h-4" /> : <PackageX className="w-4 h-4" />}
+                    <b>{stock.full ? (poNumber || underPo.length === 0 ? 'Đủ hàng — giao đủ số lượng đặt' : 'Đủ hàng') : shippable ? 'Giao thiếu so với PO' : 'Không đủ tồn kho để giao số lượng này'}</b>
+                    <span className="text-xs opacity-80">· {stock.warehouseName}</span>
+                    {!shippable && <Button variant="secondary" className="ml-auto" onClick={shipAvailable}>Giao theo tồn hiện có</Button>}
+                    {underPo.length > 0 && <Button variant="ghost" className={shippable ? 'ml-auto' : ''} onClick={restorePoQty}>Khôi phục SL theo PO</Button>}
+                  </div>
+                  {shortLines.length > 0 && (
+                    <ul className="mt-1.5 text-xs list-disc pl-5 space-y-0.5">
+                      {shortLines.map(s => <li key={s.productId}>{s.sku} {s.name}: đặt {s.requested}, tồn {s.available} → <b>thiếu {s.short} {s.unit || ''}</b>{s.otherWarehouses ? ` (kho khác còn ${s.otherWarehouses} — có thể chuyển kho)` : ''}</li>)}
+                    </ul>
+                  )}
+                  {!shippable && <div className="text-xs mt-1">Chưa tạo được đơn với số lượng này. Bấm “Giao theo tồn hiện có” để giao trước phần có sẵn, phần thiếu được ghi lại trên đơn.</div>}
+                </div>
+              );
+            })()}
 
             {(offers.length > 0 || promoChoice === 'NONE') && (
               <div className="flex flex-wrap items-end gap-3 bg-emerald-50 border border-emerald-200 rounded-xl p-3">

@@ -36,6 +36,16 @@ export const SETTING_GROUPS: SettingGroup[] = [
     ],
   },
   {
+    id: 'zalo_notify', title: 'Gửi đơn hàng vào nhóm / cá nhân Zalo',
+    hint: 'Zalo Bot: tạo bot tại bot.zaloplatforms.com, thêm bot vào nhóm (hoặc nhắn bot 1 lần) để có chat_id, rồi khai báo nhóm/người nhận trong màn hình "Gửi Zalo" của đơn. Hoặc dùng Webhook (n8n/Make) tự chuyển tin. Bỏ trống cả hai = sao chép & dán thủ công.',
+    fields: [
+      { key: 'ZALO_BOT_TOKEN', label: 'Zalo Bot Token', secret: true },
+      { key: 'ZALO_BOT_API_BASE', label: 'Zalo Bot API URL', placeholder: 'https://bot-api.zaloplatforms.com' },
+      { key: 'ZALO_NOTIFY_WEBHOOK_URL', label: 'Webhook URL (thay cho Bot)' },
+      { key: 'ZALO_NOTIFY_WEBHOOK_TOKEN', label: 'Webhook Bearer token', secret: true },
+    ],
+  },
+  {
     id: 'sms', title: 'SMS',
     hint: 'SMS_PROVIDER: twilio | esms | generic. Dùng làm fallback khi Zalo không gửi được.',
     fields: [
@@ -107,6 +117,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
     fields: [
       { key: 'AI_ENABLED', label: 'Bật AI (true/false)', placeholder: 'false' },
       { key: 'GEMINI_API_KEY', label: 'Gemini API Key', secret: true },
+      { key: 'GEMINI_MODEL', label: 'Model đọc PO (PDF)', placeholder: 'gemini-2.5-flash' },
     ],
   },
   {

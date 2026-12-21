@@ -31,7 +31,7 @@ export function priceFor(product: ProductRecord, tier: PriceTier): number {
   return product.prices?.LE ?? 0;
 }
 
-export interface OrderLineInput { productId: string; quantity: number; discountPercent?: number; unitPrice?: number }
+export interface OrderLineInput { productId: string; quantity: number; discountPercent?: number; unitPrice?: number; requestedQty?: number }
 
 /**
  * Build priced order lines. `allowPriceOverride` lets an approver type a custom
@@ -55,10 +55,13 @@ export function buildOrderItems(
     const discountPercent = Math.min(100, Math.max(0, Number(l.discountPercent) || 0));
     const listPrice = priceFor(p, tier);
     const unitPrice = allowPriceOverride && Number(l.unitPrice) > 0 ? Number(l.unitPrice) : listPrice;
+    const requested = Math.round(Number(l.requestedQty) || 0);
     return {
       productId: p.id, sku: p.sku, name: p.name, unit: p.unit,
       quantity, unitPrice, discountPercent,
       lineTotal: round(quantity * unitPrice * (1 - discountPercent / 100)),
+      // Only kept when the PO asked for more than is delivered (short delivery).
+      ...(requested > quantity ? { requestedQty: requested } : {}),
     };
   });
 }

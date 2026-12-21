@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Search, Check, Truck, PackageCheck, XCircle, Undo2, Wallet, AlertTriangle, Pencil, Printer, FileText } from 'lucide-react';
+import { Plus, Search, Check, Truck, PackageCheck, XCircle, Undo2, Wallet, AlertTriangle, Pencil, Printer, FileText, Send, Paperclip } from 'lucide-react';
+import { apiClient } from '../utils/apiClient';
+import { ZaloSendModal } from './ZaloSend';
 import { crm, type Order } from './api';
 import {
   PageHeader, Card, Tabs, Input, Select, Button, Badge, TypeBadge, Loading, ErrorBox, Empty, Drawer, Modal, Field, Stat,
@@ -41,6 +43,7 @@ function OrdersList({ notify, can, userName, refreshKey }: ViewProps) {
   const [payment, setPayment] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [selected, setSelected] = useState<Order | null>(null);
+  const [zaloFor, setZaloFor] = useState<Order | null>(null);
   const { data, error, loading, reload } = useLoad(() => crm.orders.list(), [refreshKey]);
   const all = data?.orders || [];
 
@@ -103,7 +106,9 @@ function OrdersList({ notify, can, userName, refreshKey }: ViewProps) {
         </Card>
       )}
 
-      <OrderFormModal open={createOpen} onClose={() => setCreateOpen(false)} notify={notify} userName={userName} onCreated={() => void reload()} />
+      <OrderFormModal open={createOpen} onClose={() => setCreateOpen(false)} notify={notify} userName={userName} onCreated={o => { void reload(); setZaloFor(o); }} />
+      {/* Right after an order is created: offer to send it to the Zalo group / customer. */}
+      {zaloFor && <ZaloSendModal order={zaloFor} onClose={() => setZaloFor(null)} notify={notify} can={can} />}
       {selected && (
         <OrderDrawer
           order={selected}
@@ -128,7 +133,9 @@ export function OrderDrawer({ order: o, onClose, onChanged, notify, can }: {
   const [editOpen, setEditOpen] = useState(false);
   const [returnOpen, setReturnOpen] = useState(false);
   const [invoiceOpen, setInvoiceOpen] = useState(false);
+  const [zaloOpen, setZaloOpen] = useState(false);
   const balance = o.total - o.paidAmount;
+  const shortItems = o.items.filter(i => i.requestedQty && i.requestedQty > i.quantity);
   const live = o.status !== 'Đã huỷ' && o.status !== 'Trả hàng';
   const confirmed = o.status === 'Đã xác nhận' || o.status === 'Đang giao' || o.status === 'Đã giao';
   const print = (kind: PrintKind) => { printOrder(o.id, kind).catch(e => notify(e.message)); };
@@ -164,6 +171,7 @@ export function OrderDrawer({ order: o, onClose, onChanged, notify, can }: {
       <div className="flex flex-wrap gap-2">
         <Button variant="ghost" onClick={() => print('delivery')}><Printer className="w-4 h-4" /> In phiếu giao hàng</Button>
         <Button variant="ghost" onClick={() => print('invoice')}><Printer className="w-4 h-4" /> In hoá đơn bán hàng</Button>
+        <Button variant="ghost" onClick={() => setZaloOpen(true)}><Send className="w-4 h-4" /> Gửi Zalo{o.zaloSends?.some(s => s.ok) ? ` (${o.zaloSends.filter(s => s.ok).length})` : ''}</Button>
         {confirmed && can('canApproveOrders') && (!o.einvoice || o.einvoice.mode === 'mock') && (
           <Button variant="ghost" onClick={() => setInvoiceOpen(true)}><FileText className="w-4 h-4" /> {o.einvoice ? 'Xuất lại HĐĐT' : 'Xuất hoá đơn điện tử'}</Button>
         )}
@@ -184,6 +192,12 @@ export function OrderDrawer({ order: o, onClose, onChanged, notify, can }: {
 
       <Card className="p-4 text-sm space-y-1.5">
         <div className="flex items-center gap-2"><TypeBadge type={o.customerType} /><b>{o.customerName}</b><span className="text-slate-400">{o.customerPhone}</span></div>
+        {o.poNumber && <div className="text-slate-700">PO của khách: <b>{o.poNumber}</b>{o.poDate ? ` · ngày đặt ${fmtDate(o.poDate)}` : ''}</div>}
+        {shortItems.length > 0 && (
+          <div className="bg-amber-50 border border-amber-200 rounded-lg p-2 text-amber-900 text-xs">
+            <b>Giao thiếu so với PO:</b> {shortItems.map(i => `${i.sku} thiếu ${i.requestedQty! - i.quantity} ${i.unit} (đặt ${i.requestedQty}, giao ${i.quantity})`).join('; ')}
+          </div>
+        )}
         <div className="text-slate-600">Giao đến: {o.deliveryAddress || '—'}{o.expectedDeliveryDate ? ` · dự kiến ${fmtDate(o.expectedDeliveryDate)}` : ''}</div>
         <div className="text-slate-600">Kênh: {o.channel} · NV: {o.salesRep || '—'} · {PRICE_TIER_LABELS[o.priceTier]}</div>
         <div className="text-slate-400 text-xs">Tạo {fmtDateTime(o.createdAt)} bởi {o.createdBy}{o.approvedBy ? ` · Duyệt bởi ${o.approvedBy}` : ''}{o.deliveredAt ? ` · Giao ${fmtDateTime(o.deliveredAt)}` : ''}</div>
@@ -203,7 +217,8 @@ export function OrderDrawer({ order: o, onClose, onChanged, notify, can }: {
             </ul>
           </div>
         )}
-        {o.notes && <div className="bg-slate-50 rounded-lg p-2 text-slate-600">{o.notes}</div>}
+        {o.notes && <div className="bg-slate-50 rounded-lg p-2 text-slate-600 whitespace-pre-line">{o.notes}</div>}
+        <OrderFiles orderId={o.id} />
       </Card>
 
       <Card title="Sản phẩm">
@@ -285,7 +300,28 @@ export function OrderDrawer({ order: o, onClose, onChanged, notify, can }: {
       {editOpen && <OrderFormModal open onClose={() => setEditOpen(false)} editOrder={o} notify={notify} userName={o.createdBy || ''} onCreated={onChanged} />}
       {returnOpen && <ReturnModal order={o} notify={notify} onClose={() => setReturnOpen(false)} onDone={r => { setReturnOpen(false); onChanged(r); }} />}
       {invoiceOpen && <EInvoiceModal order={o} notify={notify} onClose={() => setInvoiceOpen(false)} onDone={r => { setInvoiceOpen(false); onChanged(r); }} />}
+      {zaloOpen && <ZaloSendModal order={o} onClose={() => setZaloOpen(false)} notify={notify} can={can} onChanged={onChanged} />}
     </Drawer>
+  );
+}
+
+/** Files attached to the order (the customer's PO PDF, signed delivery notes…). */
+function OrderFiles({ orderId }: { orderId: string }) {
+  const [files, setFiles] = useState<Array<{ id: string; filename: string }>>([]);
+  React.useEffect(() => {
+    let alive = true;
+    apiClient.files.list('order', orderId).then(r => { if (alive) setFiles(r.files); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [orderId]);
+  if (!files.length) return null;
+  return (
+    <div className="flex flex-wrap gap-x-3 gap-y-1 pt-1 text-xs">
+      {files.map(f => (
+        <a key={f.id} href={apiClient.files.downloadUrl(f.id)} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-blue-700 hover:underline">
+          <Paperclip className="w-3.5 h-3.5" />{f.filename}
+        </a>
+      ))}
+    </div>
   );
 }
 
