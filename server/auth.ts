@@ -87,7 +87,9 @@ export async function ensureAuthSchema(db: Queryable): Promise<void> {
 
 /**
  * Inserts (or leaves untouched) the bootstrap admin. Returns what happened so the
- * caller can log a definitive line.
+ * caller can log a definitive line. Any conflict — same email, or the
+ * 'bootstrap-admin' row / ADMIN-001 code kept after its email was changed —
+ * means an admin already exists, and must never stop the server from starting.
  */
 export async function ensureBootstrapAdmin(db: Queryable, opts?: { email?: string; password?: string }): Promise<
   { status: 'created' | 'exists' | 'skipped'; email?: string }
@@ -100,7 +102,7 @@ export async function ensureBootstrapAdmin(db: Queryable, opts?: { email?: strin
   const result = await db.query(
     `INSERT INTO auth_users (id, email, staff_code, name, password_hash, role, role_title)
      VALUES ('bootstrap-admin', $1, 'ADMIN-001', 'Quản trị viên hệ thống', $2, 'admin', 'Quản trị viên hệ thống')
-     ON CONFLICT (email) DO NOTHING
+     ON CONFLICT DO NOTHING
      RETURNING id`,
     [email, hash]
   );

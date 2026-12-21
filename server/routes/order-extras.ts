@@ -10,7 +10,7 @@ import { emitChange } from '../events';
 import { log } from '../logger';
 import { sellableQty, warehouseList, MAIN_WAREHOUSE } from '../inventory';
 import { parsePoPdf, type PoAlias } from '../po-import';
-import { sendToZaloChat, orderZaloText, zaloNotifyStatus, type ZaloRecipient } from '../integrations/zalo-notify';
+import { sendToZaloChat, orderZaloText, zaloNotifyStatus, fetchZaloBotChats, type ZaloRecipient, type SeenChat } from '../integrations/zalo-notify';
 import { sendReply, zaloConfigured } from '../integrations/messaging';
 import {
   commissionReport, sanitizePolicy, DEFAULT_POLICY, type CommissionPolicy, type CommissionPayout,
@@ -141,6 +141,19 @@ export function registerOrderExtraRoutes(app: Express): void {
   // ================================================================ Zalo
   app.get('/api/zalo-recipients', requirePerm('canManageOrders', 'canViewOrders'), (_req, res) => {
     res.json({ recipients: zaloRecipients(), status: zaloNotifyStatus() });
+  });
+
+  /**
+   * Find chat_ids: groups / people who recently messaged the bot. Each message is
+   * handed out by getUpdates only once, so every chat seen is remembered (newest first).
+   */
+  app.post('/api/zalo-recipients/discover', requirePerm('canApproveOrders', 'canAdminister'), async (_req, res) => {
+    const r = await fetchZaloBotChats();
+    if (r.ok === false) return res.status(400).json({ error: r.error });
+    const seen = ((dbStore.collections.zaloSeenChats ||= []) as SeenChat[]);
+    const merged = [...r.chats, ...seen.filter(s => !r.chats.some(c => c.chatId === s.chatId))].slice(0, 50);
+    dbStore.collections.zaloSeenChats = merged;
+    res.json({ chats: merged, fresh: r.chats.length });
   });
 
   app.put('/api/zalo-recipients', requirePerm('canApproveOrders', 'canAdminister'), (req, res) => {

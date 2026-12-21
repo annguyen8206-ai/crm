@@ -104,11 +104,11 @@ function StockPanel({ refreshKey, wh, onOpen, whName }: { refreshKey: number; wh
   return (
     <>
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-        <Stat label="Lô chờ kiểm / tạm giữ" value={t.heldLots || 0} tone={t.heldLots ? 'amber' : undefined} hint="Chưa được xuất bán (xem Quản lý lô)" />
         <Stat label="Tổng tồn kho" value={t.units.toLocaleString('vi-VN')} hint={`Giá trị vốn ${shortVnd(t.value)}`} />
         <Stat label="Sản phẩm sắp hết" value={data!.rows.filter(low).length} tone={data!.rows.some(low) ? 'amber' : undefined} hint="Còn bán được ≤ mức tồn tối thiểu" />
         <Stat label="Lô cận date" value={t.nearExpiryLots} tone={t.nearExpiryLots ? 'amber' : undefined} />
         <Stat label="Lô hết hạn còn trong kho" value={t.expiredLots} tone={t.expiredLots ? 'red' : 'green'} hint={t.expiredUnits ? `${t.expiredUnits} đơn vị — cần xuất huỷ` : 'Không có'} />
+        <Stat label="Lô chờ kiểm / tạm giữ" value={t.heldLots || 0} tone={t.heldLots ? 'amber' : undefined} hint="Chưa được xuất bán (xem Quản lý lô)" />
       </div>
       <div className="relative"><Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" /><Input value={q} onChange={e => setQ(e.target.value)} placeholder="Tìm SKU, tên sản phẩm…" className="pl-9" /></div>
       <Card>

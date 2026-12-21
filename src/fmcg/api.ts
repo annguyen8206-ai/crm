@@ -151,6 +151,8 @@ export const crm = {
   zaloRecipients: {
     list: () => request<{ recipients: ZaloRecipient[] }>('/zalo-recipients'),
     save: (items: ZaloRecipient[]) => request<{ recipients: ZaloRecipient[] }>('/zalo-recipients', put({ items })),
+    /** Groups / people who recently messaged the Zalo Bot, with their chat_id. */
+    discover: () => request<{ chats: Array<{ chatId: string; kind: 'group' | 'person'; title: string; lastText?: string; at: string }>; fresh: number }>('/zalo-recipients/discover', post({})),
   },
   productDocs: {
     list: (productId?: string) => request<{ documents: ProductDocument[] }>(`/product-documents${qs({ productId })}`),

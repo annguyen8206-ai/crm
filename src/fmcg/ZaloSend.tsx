@@ -115,11 +115,33 @@ export function ZaloSendModal({ order, onClose, notify, can, onChanged }: {
 
 function RecipientsEditor({ initial, notify, onSaved }: { initial: ZaloRecipient[]; notify: (m: string) => void; onSaved: () => void }) {
   const [rows, setRows] = useState<ZaloRecipient[]>(initial);
+  const [found, setFound] = useState<Awaited<ReturnType<typeof crm.zaloRecipients.discover>>['chats'] | null>(null);
   const { busy, run } = useAction(notify);
   const set = (i: number, patch: Partial<ZaloRecipient>) => setRows(rs => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const discover = async () => {
+    const r = await run(() => crm.zaloRecipients.discover());
+    if (!r) return;
+    setFound(r.chats);
+    if (!r.chats.length) notify('Chưa thấy tin nhắn nào — nhắn 1 tin trong nhóm có bot (hoặc nhắn trực tiếp cho bot) rồi bấm lại');
+  };
+  const add = (c: NonNullable<typeof found>[number]) => {
+    if (rows.some(r => r.chatId === c.chatId)) return notify('Đã có trong danh sách');
+    setRows(rs => [...rs, { id: '', name: c.title, kind: c.kind, chatId: c.chatId, active: true }]);
+  };
   return (
     <div className="bg-slate-50 rounded-xl p-3 space-y-2">
-      <p className="text-xs text-slate-500">chat_id lấy từ Zalo Bot: thêm bot vào nhóm (hoặc người nhận nhắn bot 1 tin), bot sẽ nhận được mã nhóm / mã người. Đánh dấu <b>Tự động</b> để mọi đơn mới được gửi ngay vào đó.</p>
+      <p className="text-xs text-slate-500">Thêm Zalo Bot vào nhóm (hoặc người nhận nhắn bot 1 tin), nhắn 1 tin bất kỳ trong nhóm, rồi bấm <b>Dò chat_id</b> để chọn — không cần tự tìm mã. Đánh dấu <b>Tự động</b> để mọi đơn mới được gửi ngay vào đó.</p>
+      {found && found.length > 0 && (
+        <ul className="divide-y divide-slate-200 border border-slate-200 rounded-xl bg-white text-sm">
+          {found.map(c => (
+            <li key={c.chatId} className="px-3 py-2 flex items-center gap-2">
+              {c.kind === 'group' ? <Users className="w-4 h-4 text-slate-400 shrink-0" /> : <User className="w-4 h-4 text-slate-400 shrink-0" />}
+              <div className="min-w-0 flex-1"><div className="font-semibold truncate">{c.title}</div><div className="text-xs text-slate-500 truncate">{c.kind === 'group' ? 'Nhóm' : 'Cá nhân'} · {fmtDateTime(c.at)}{c.lastText ? ` · “${c.lastText}”` : ''}</div></div>
+              {rows.some(r => r.chatId === c.chatId) ? <Badge tone="green">Đã thêm</Badge> : <Button variant="secondary" onClick={() => add(c)}><Plus className="w-4 h-4" />Thêm</Button>}
+            </li>
+          ))}
+        </ul>
+      )}
       {rows.map((r, i) => (
         <div key={r.id || i} className="grid grid-cols-[1fr_110px_1fr_auto_auto] gap-2 items-end">
           <Field label="Tên hiển thị"><Input value={r.name} onChange={e => set(i, { name: e.target.value })} placeholder="Nhóm Kho HCM" /></Field>
@@ -130,7 +152,8 @@ function RecipientsEditor({ initial, notify, onSaved }: { initial: ZaloRecipient
         </div>
       ))}
       <div className="flex gap-2">
-        <Button variant="ghost" onClick={() => setRows(rs => [...rs, { id: '', name: '', kind: 'group', chatId: '', active: true }])}><Plus className="w-4 h-4" />Thêm</Button>
+        <Button variant="secondary" disabled={busy} onClick={discover}><Users className="w-4 h-4" />Dò chat_id</Button>
+        <Button variant="ghost" onClick={() => setRows(rs => [...rs, { id: '', name: '', kind: 'group', chatId: '', active: true }])}><Plus className="w-4 h-4" />Nhập tay</Button>
         <Button className="ml-auto" disabled={busy} onClick={async () => {
           const r = await run(() => crm.zaloRecipients.save(rows.filter(x => x.chatId && x.name)), 'Đã lưu danh sách nhận Zalo');
           if (r) onSaved();

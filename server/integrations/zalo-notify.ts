@@ -43,6 +43,47 @@ export function zaloNotifyStatus(): IntegrationStatus {
 
 const MAX_TEXT = 1900;
 
+/** Message time from the API: seconds or milliseconds; now when missing. */
+const stampMs = (v: unknown) => { const n = Number(v); return !n ? Date.now() : n < 1e12 ? n * 1000 : n; };
+
+/** A chat the bot has heard from — where its chat_id comes from (group or person). */
+export interface SeenChat { chatId: string; kind: 'group' | 'person'; title: string; lastText?: string; at: string }
+
+/**
+ * Pull new messages the bot received (getUpdates) and return the chats they came
+ * from, so staff can pick a group without copying chat_id by hand. Accepts both a
+ * single update and a list in `result`, as the API returns one shape or the other.
+ * getUpdates is refused while a webhook is set — the error says so.
+ */
+export async function fetchZaloBotChats(): Promise<{ ok: true; chats: SeenChat[] } | { ok: false; error: string }> {
+  if (!zaloBotConfigured()) return { ok: false, error: 'Chưa cấu hình Zalo Bot Token (Cài đặt → Gửi đơn hàng vào nhóm / cá nhân Zalo)' };
+  try {
+    const res = await fetch(`${botBase()}/bot${process.env.ZALO_BOT_TOKEN}/getUpdates`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ timeout: 1 }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const json: any = await res.json().catch(() => ({}));
+    if (!res.ok || json.ok === false) return { ok: false, error: json.description || json.message || `Zalo Bot trả về HTTP ${res.status}` };
+    const updates: any[] = Array.isArray(json.result) ? json.result : json.result ? [json.result] : [];
+    const chats = new Map<string, SeenChat>();
+    for (const u of updates) {
+      const m = u?.message || u;
+      const chat = m?.chat;
+      if (!chat?.id) continue;
+      const group = String(chat.chat_type || '').toUpperCase() === 'GROUP';
+      chats.set(String(chat.id), {
+        chatId: String(chat.id), kind: group ? 'group' : 'person',
+        title: String(chat.title || chat.name || (group ? '' : m?.from?.display_name || m?.from?.name) || (group ? 'Nhóm Zalo' : 'Người dùng Zalo')).slice(0, 100),
+        lastText: m?.text ? String(m.text).slice(0, 80) : undefined,
+        at: new Date(stampMs(m?.date)).toISOString(),
+      });
+    }
+    return { ok: true, chats: [...chats.values()] };
+  } catch (e: any) {
+    return { ok: false, error: e.name === 'TimeoutError' ? 'Zalo Bot không phản hồi' : e.message };
+  }
+}
+
 export async function sendToZaloChat(r: Pick<ZaloRecipient, 'chatId' | 'kind' | 'name'>, text: string): Promise<DispatchResult> {
   const body = text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT - 1)}…` : text;
   if (zaloBotConfigured()) {

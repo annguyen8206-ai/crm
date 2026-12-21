@@ -4,7 +4,7 @@
 //   and see every customer who received it.
 // - Stock movement report (báo cáo nhập – xuất – tồn) for any period, printable.
 import React, { useMemo, useState } from 'react';
-import { Search, Route, MapPin, ShieldAlert, Printer } from 'lucide-react';
+import { Search, Route, MapPin, ShieldAlert, Printer, Settings2 } from 'lucide-react';
 import { crm, QC_STATUSES, type LotView, type QcStatus, type Warehouse, type ExpiryStatus } from './api';
 import { Card, Tabs, Stat, Table, MobileList, Th, Td, Badge, Button, Modal, Field, Input, Select, Textarea, Loading, ErrorBox, Empty, useLoad, useAction, fmtDate, fmtDateTime, today, shortVnd, type Tone } from './ui';
 import { printHtml, escapeHtml as esc, fmtDmy } from './printVoucher';
@@ -15,6 +15,13 @@ const expiryText = (l: LotView) => (l.status === 'Hết hạn' ? `Hết hạn ${
 
 export function QcBadge({ qc }: { qc?: QcStatus }) {
   return <Badge tone={QC_TONE[qc || 'Đạt']}>{qc || 'Đạt'}</Badge>;
+}
+
+function IconAction({ title, onClick, danger, children }: { title: string; onClick: () => void; danger?: boolean; children: React.ReactNode }) {
+  return (
+    <button type="button" title={title} aria-label={title} onClick={onClick}
+      className={`p-2 rounded-lg cursor-pointer hover:bg-slate-100 ${danger ? 'text-rose-600' : 'text-slate-500 hover:text-blue-700'}`}>{children}</button>
+  );
 }
 
 // ================================================================ lot management
@@ -63,23 +70,20 @@ export function LotsPanel({ refreshKey, wh, warehouses, manage, onTrace, onChang
             </div>
           )} />
           <Table desktopOnly>
-            <thead className="border-b border-slate-100"><tr><Th>Sản phẩm</Th><Th>Số lô</Th><Th>Kho · vị trí</Th><Th>NSX</Th><Th>HSD</Th><Th>Hạn dùng</Th><Th>Chất lượng</Th><Th className="text-right">Tồn</Th><Th>Ngày nhập</Th><Th /></tr></thead>
+            <thead className="border-b border-slate-100"><tr><Th>Sản phẩm · số lô</Th><Th>Kho · vị trí</Th><Th>NSX · HSD</Th><Th>Chất lượng</Th><Th className="text-right">Tồn</Th><Th>Ngày nhập</Th><Th /></tr></thead>
             <tbody className="divide-y divide-slate-100">
               {shown.map(l => (
                 <tr key={l.id} className={l.qty <= 0 ? 'opacity-60' : ''}>
-                  <Td><div className="font-semibold">{l.name}</div><div className="text-xs text-slate-400">{l.sku}</div></Td>
-                  <Td className="font-mono text-xs">{l.lotNo}</Td>
+                  <Td><div className="font-semibold">{l.name}</div><div className="text-xs text-slate-400">{l.sku} · lô <span className="font-mono text-slate-700">{l.lotNo}</span></div></Td>
                   <Td className="text-xs">{whName(l.warehouseId)}{l.location && <div className="text-slate-500 flex items-center gap-1"><MapPin className="w-3 h-3" />{l.location}</div>}</Td>
-                  <Td className="text-xs">{l.mfgDate ? fmtDate(l.mfgDate) : '—'}</Td>
-                  <Td className="text-xs font-semibold">{l.expiryDate ? fmtDate(l.expiryDate) : '—'}</Td>
-                  <Td><Badge tone={EXPIRY_TONE[l.status]}>{expiryText(l)}</Badge></Td>
+                  <Td className="text-xs whitespace-nowrap">{(l.mfgDate || l.expiryDate) && <div>{l.mfgDate ? fmtDate(l.mfgDate) : '—'} · <b>{l.expiryDate ? fmtDate(l.expiryDate) : '—'}</b></div>}<Badge tone={EXPIRY_TONE[l.status]}>{expiryText(l)}</Badge></Td>
                   <Td><QcBadge qc={l.qc} /></Td>
                   <Td className="text-right tabular-nums font-semibold">{l.qty.toLocaleString('vi-VN')}</Td>
-                  <Td className="text-xs">{fmtDate(l.receivedAt)}</Td>
+                  <Td className="text-xs whitespace-nowrap">{fmtDate(l.receivedAt)}</Td>
                   <Td className="text-right whitespace-nowrap">
-                    <Button variant="ghost" onClick={() => onTrace(l.id)}><Route className="w-3.5 h-3.5" /> Truy xuất</Button>
-                    {manage && <Button variant="ghost" onClick={() => setEdit({ lot: l })}>Trạng thái / vị trí</Button>}
-                    {manage && l.qc !== 'Tạm giữ' && l.qty > 0 && <Button variant="ghost" className="!text-rose-600" onClick={() => setEdit({ lot: l, recall: true })}><ShieldAlert className="w-3.5 h-3.5" /> Thu hồi</Button>}
+                    <IconAction title="Truy xuất lô" onClick={() => onTrace(l.id)}><Route className="w-4 h-4" /></IconAction>
+                    {manage && <IconAction title="Đổi trạng thái / vị trí" onClick={() => setEdit({ lot: l })}><Settings2 className="w-4 h-4" /></IconAction>}
+                    {manage && l.qc !== 'Tạm giữ' && l.qty > 0 && <IconAction title="Thu hồi lô (tạm giữ)" danger onClick={() => setEdit({ lot: l, recall: true })}><ShieldAlert className="w-4 h-4" /></IconAction>}
                   </Td>
                 </tr>
               ))}
