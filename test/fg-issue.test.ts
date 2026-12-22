@@ -99,6 +99,10 @@ describe('finished-goods issue (PXK)', () => {
     const list = (await request(app).get(`/api/inventory/fg-issues/orders?warehouseId=${nm.id}`)).body.orders;
     expect(list.map((x: any) => x.code)).toEqual([o.code]);
     expect(list[0].lots[0]).toMatchObject({ lotNo: '0170-1225/DN/PUR', qty: 144, packSize: 72 });
+    // Seen from Kho chính, the factory order is reported as waiting elsewhere
+    const fromMain = (await request(app).get('/api/inventory/fg-issues/orders?warehouseId=MAIN')).body;
+    expect(fromMain.orders).toHaveLength(0);
+    expect(fromMain.elsewhere).toEqual([{ warehouseId: nm.id, count: 1 }]);
 
     const r = await fg({ warehouseId: nm.id, receiver: 'A Phong', issueReason: 'Giao hàng Con Cưng + gửi về kho', lines: [
       { orderId: o.id },

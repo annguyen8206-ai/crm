@@ -498,8 +498,12 @@ export function registerInventoryRoutes(app: Express): void {
   app.get('/api/inventory/fg-issues/orders', requirePerm('canManageInventory'), (req, res) => {
     const wh = str(req.query.warehouseId, 80) || MAIN_WAREHOUSE;
     const used = onFgNote();
-    const orders = dbStore.orders
-      .filter(o => ORDER_ON_NOTE.includes(o.status) && (o.warehouseId || MAIN_WAREHOUSE) === wh && o.lotAllocations?.length && !used.has(o.id))
+    const waiting = dbStore.orders.filter(o => ORDER_ON_NOTE.includes(o.status) && o.lotAllocations?.length && !used.has(o.id));
+    // Orders waiting in other warehouses: lets the form say "N đơn đang chờ ở Kho chính" instead of an empty list.
+    const elsewhere = new Map<string, number>();
+    for (const o of waiting) { const w = o.warehouseId || MAIN_WAREHOUSE; if (w !== wh) elsewhere.set(w, (elsewhere.get(w) || 0) + 1); }
+    const orders = waiting
+      .filter(o => (o.warehouseId || MAIN_WAREHOUSE) === wh)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200)
       .map(o => ({
         id: o.id, code: o.code, customerName: o.customerName, status: o.status, createdAt: o.createdAt,
@@ -508,7 +512,7 @@ export function registerInventoryRoutes(app: Express): void {
           return { productId: a.productId, name: p?.name || a.productId, unit: p?.unit || '', packSize: p?.packSize, lotNo: a.lotNo, qty: a.qty };
         }),
       }));
-    res.json({ orders });
+    res.json({ orders, elsewhere: [...elsewhere].map(([warehouseId, count]) => ({ warehouseId, count })) });
   });
 
   app.post('/api/inventory/fg-issues', requirePerm('canManageInventory'), (req, res) => {

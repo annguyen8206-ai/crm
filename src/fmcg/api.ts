@@ -226,7 +226,7 @@ export const crm = {
     transfer: (data: { toWarehouseId: string; note?: string; transport?: InventoryVoucher['transport']; lines: Array<{ lotId: string; qty: number }> }) =>
       request<{ voucher: InventoryVoucher }>('/inventory/transfers', post(data)),
     fgIssue: (data: FgIssueInput) => request<{ voucher: InventoryVoucher }>('/inventory/fg-issues', post(data)),
-    fgOrders: (warehouseId: string) => request<{ orders: FgOrder[] }>(`/inventory/fg-issues/orders${qs({ warehouseId })}`),
+    fgOrders: (warehouseId: string) => request<{ orders: FgOrder[]; elsewhere?: { warehouseId: string; count: number }[] }>(`/inventory/fg-issues/orders${qs({ warehouseId })}`),
     voucherPrint: (id: string) => request<VoucherPrintData>(`/inventory/vouchers/${encodeURIComponent(id)}/print`),
     reorder: () => request<{ rows: ReorderRow[] }>('/inventory/reorder'),
     purchaseOrders: (status?: string) => request<{ purchaseOrders: PurchaseOrder[]; total: number }>(`/purchase-orders${qs({ status, limit: 300 })}`),

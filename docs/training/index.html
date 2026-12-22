@@ -389,10 +389,11 @@ details .ans { padding: 0 16px 16px 38px; display: flex; flex-direction: column;
         <h3>Xuất kho thành phẩm (phiếu PXK, mẫu QR04.003D)</h3>
         <ol class="steps">
           <li>Vào <b>Kho hàng › Xuất thành phẩm</b>, bấm nút <b>Xuất thành phẩm</b>. Kho xuất mặc định là <b>Kho nhà máy</b>.</li>
-          <li><b>Giao cho khách</b>: ở mục <b>Đơn bán giao từ kho này</b>, tích các đơn đã xác nhận. Kho đã trừ lúc xác nhận đơn, phiếu chỉ in ra để ký giao, không trừ lần nữa. Mỗi đơn chỉ nằm trên một phiếu.</li>
-          <li><b>Chuyển lên văn phòng</b>: thêm dòng lô (gõ hoặc quét mã vạch), chọn nơi nhận <b>Gửi về {kho văn phòng}</b>. Hàng được chuyển kho, giữ nguyên số lô và HSD.</li>
+          <li>Phiếu có 3 bước, làm bước nào cần: <b>① Giao hàng cho khách</b>, <b>② Gửi hàng sang kho khác</b>, <b>③ Thông tin phiếu</b>.</li>
+          <li><b>Bước 1 – Giao cho khách</b>: tích các đơn bán đã xác nhận. Kho đã trừ lúc xác nhận đơn, phiếu chỉ in ra để ký giao, không trừ lần nữa. Mỗi đơn chỉ nằm trên một phiếu. Đơn chỉ hiện khi ô <b>Xuất từ kho</b> của đơn trùng kho của phiếu; nếu đơn đang chờ ở kho khác, phiếu báo <i>Có N đơn đang chờ giao từ …</i> kèm nút chuyển sang kho đó. Muốn giao thẳng từ nhà máy: khi tạo đơn, ô <b>Xuất từ kho</b> chọn kho nhà máy.</li>
+          <li><b>Bước 2 – Gửi sang kho khác</b>: ô <b>Gửi đến</b> mặc định là kho văn phòng. Bấm <b>Thêm lô</b> hoặc quét mã vạch, chọn lô và số lượng. Hàng được chuyển kho, giữ nguyên số lô và HSD.</li>
           <li>Chỉ lô đã <b>QC Đạt</b> và còn hạn mới xuất được. Lô <b>Tạm giữ</b> hoặc <b>Không đạt</b> không hiện trong danh sách.</li>
-          <li>Ghi người nhận, lý do xuất, số xe, giờ xuất, rồi bấm <b>Lưu phiếu xuất</b> và <b>In phiếu xuất kho</b>. Phiếu có số dạng <span class="kbd">PXK026049</span>.</li>
+          <li><b>Bước 3</b>: ghi người nhận, số xe, giờ xuất (lý do xuất để trống thì tự ghi theo nội dung phiếu), xem dòng <i>Phiếu sẽ gồm…</i> rồi bấm <b>Lưu phiếu xuất</b> và <b>In phiếu xuất kho</b>. Phiếu có số dạng <span class="kbd">PXK026049</span>.</li>
           <li>Cột <b>Quy cách</b> và <b>Ghi chú</b> (số thùng, ví dụ <i>4 THÙNG + 2 CHAI LẺ</i>) lấy theo quy cách đóng thùng trên ISO. Sai quy cách thì báo bộ phận sửa trong <b>danh mục sản phẩm ISO</b>, CRM tự cập nhật theo; không sửa trên CRM.</li>
           <li>Huỷ hoặc trả hàng một đơn đã in trên PXK thì phải ghi lý do. Phiếu in lại sẽ ghi rõ <i>ĐƠN ĐÃ HUỶ – hàng hoàn kho</i> hoặc <i>KHÁCH ĐÃ TRẢ HÀNG</i>.</li>
         </ol>
