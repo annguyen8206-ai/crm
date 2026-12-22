@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { PackagePlus, PackageMinus, ClipboardCheck, Plus, Trash2, Search, Route, ArrowLeftRight, Printer } from 'lucide-react';
+import { PackagePlus, PackageMinus, ClipboardCheck, Plus, Trash2, Search, Route, ArrowLeftRight, Printer, Factory } from 'lucide-react';
 import { crm, type LotView, type StockRow, type InventoryVoucher, type Product, type ExpiryStatus, type Warehouse } from './api';
 import {
   PageHeader, Card, Tabs, Stat, Table, MobileList, Th, Td, Badge, Button, Modal, Drawer, Field, Input, Select, Textarea,
@@ -7,6 +7,8 @@ import {
 } from './ui';
 import { ExportButton } from './ExportButton';
 import { PurchasePanel, WarehousesPanel, TransferModal } from './InventoryExtra';
+import { FgIssueModal } from './FgIssue';
+import { packSpec, cartonNote } from './printVoucher';
 import { ScanInput } from './ScanInput';
 import { printVoucher } from './printVoucher';
 import { LotsPanel, ReportPanel, QcBadge } from './InventoryIso';
@@ -21,8 +23,8 @@ function ExpiryBadge({ lot }: { lot: Pick<LotView, 'status' | 'daysLeft'> }) {
   return <Badge tone={EXPIRY_TONE[lot.status]}>{text}</Badge>;
 }
 
-type Section = 'stock' | 'receipts' | 'issues' | 'counts' | 'transfers' | 'lots' | 'expiry' | 'report' | 'card' | 'purchase' | 'warehouses';
-type Dialog = { kind: 'transfer' } | { kind: 'receipt' } | { kind: 'issue'; preset?: { reason: string; lot: LotView } } | { kind: 'count'; productId?: string } | null;
+type Section = 'stock' | 'receipts' | 'issues' | 'fg' | 'counts' | 'transfers' | 'lots' | 'expiry' | 'report' | 'card' | 'purchase' | 'warehouses';
+type Dialog = { kind: 'transfer' } | { kind: 'fg' } | { kind: 'receipt' } | { kind: 'issue'; preset?: { reason: string; lot: LotView } } | { kind: 'count'; productId?: string } | null;
 
 export function InventoryView(props: ViewProps) {
   const { notify, can, refreshKey } = props;
@@ -48,12 +50,13 @@ export function InventoryView(props: ViewProps) {
           {manage && <>
             <Button onClick={() => setDialog({ kind: 'receipt' })}><PackagePlus className="w-4 h-4" /> Nhập kho</Button>
             <Button variant="secondary" onClick={() => setDialog({ kind: 'issue' })}><PackageMinus className="w-4 h-4" /> Xuất kho</Button>
+            <Button variant="secondary" onClick={() => setDialog({ kind: 'fg' })}><Factory className="w-4 h-4" /> Xuất thành phẩm</Button>
             <Button variant="secondary" onClick={() => setDialog({ kind: 'count' })}><ClipboardCheck className="w-4 h-4" /> Kiểm kê</Button>
             {multi && <Button variant="secondary" onClick={() => setDialog({ kind: 'transfer' })}><ArrowLeftRight className="w-4 h-4" /> Chuyển kho</Button>}
           </>}
         </>} />
       <Tabs<Section> value={section} onChange={setSection} items={[
-        { id: 'stock', label: 'Tồn kho' }, { id: 'receipts', label: 'Nhập kho' }, { id: 'issues', label: 'Xuất kho' }, { id: 'counts', label: 'Kiểm kê' },
+        { id: 'stock', label: 'Tồn kho' }, { id: 'receipts', label: 'Nhập kho' }, { id: 'issues', label: 'Xuất kho' }, { id: 'fg', label: 'Xuất thành phẩm' }, { id: 'counts', label: 'Kiểm kê' },
         ...(multi ? [{ id: 'transfers' as const, label: 'Chuyển kho' }] : []),
         { id: 'lots', label: 'Quản lý lô' }, { id: 'expiry', label: 'Hạn sử dụng' }, { id: 'report', label: 'Nhập – xuất – tồn' }, { id: 'card', label: 'Thẻ kho' },
         { id: 'purchase', label: 'Đặt hàng NCC' }, { id: 'warehouses', label: `Kho (${warehouses.length || 1})` },
@@ -68,6 +71,7 @@ export function InventoryView(props: ViewProps) {
       {section === 'expiry' && <ExpiryPanel refreshKey={key} wh={wh} whName={multi ? (id => warehouses.find(w => w.id === (id || 'MAIN'))?.name) : undefined} manage={manage} onTrace={setTraceLot} onWriteOff={lot => setDialog({ kind: 'issue', preset: { reason: 'Xuất huỷ', lot } })} />}
       {section === 'receipts' && <VouchersPanel kind="in" refreshKey={key} notify={notify} whName={whNameOf} onNew={manage ? () => setDialog({ kind: 'receipt' }) : undefined} />}
       {section === 'issues' && <VouchersPanel kind="out" refreshKey={key} notify={notify} whName={whNameOf} onNew={manage ? () => setDialog({ kind: 'issue' }) : undefined} />}
+      {section === 'fg' && <VouchersPanel kind="fg" refreshKey={key} notify={notify} whName={whNameOf} onNew={manage ? () => setDialog({ kind: 'fg' }) : undefined} />}
       {section === 'counts' && <VouchersPanel kind="count" refreshKey={key} notify={notify} whName={whNameOf} onNew={manage ? () => setDialog({ kind: 'count' }) : undefined} />}
       {section === 'transfers' && <VouchersPanel kind="transfer" refreshKey={key} notify={notify} whName={whNameOf} onNew={manage ? () => setDialog({ kind: 'transfer' }) : undefined} />}
       {section === 'lots' && <LotsPanel refreshKey={key} wh={wh} warehouses={warehouses} manage={manage} notify={notify} onTrace={setTraceLot} onChanged={() => setBump(b => b + 1)} />}
@@ -80,6 +84,7 @@ export function InventoryView(props: ViewProps) {
         onCount={manage ? () => { setDialog({ kind: 'count', productId }); setProductId(null); } : undefined} />}
       {traceLot && <TraceModal lotId={traceLot} onClose={() => setTraceLot(null)} />}
       {dialog?.kind === 'transfer' && <TransferModal warehouses={warehouses} from={wh} notify={notify} onClose={() => setDialog(null)} onDone={done} />}
+      {dialog?.kind === 'fg' && <FgIssueModal warehouses={warehouses} from={wh} notify={notify} onClose={() => setDialog(null)} onDone={done} />}
       {dialog?.kind === 'receipt' && <ReceiptModal warehouses={warehouses} defaultWh={wh} notify={notify} onClose={() => setDialog(null)} onDone={done} />}
       {dialog?.kind === 'issue' && <IssueModal wh={wh} notify={notify} preset={dialog.preset} onClose={() => setDialog(null)} onDone={done} />}
       {dialog?.kind === 'count' && <CountModal notify={notify} productId={dialog.productId} warehouses={warehouses} defaultWh={wh} onClose={() => setDialog(null)} onDone={done} />}
@@ -210,13 +215,14 @@ function ExpiryPanel({ refreshKey, wh, whName, manage, onTrace, onWriteOff }: { 
 }
 
 // ================================================================ vouchers
-const KIND_LABEL: Record<InventoryVoucher['kind'], { label: string; tone: Tone }> = { in: { label: 'Nhập', tone: 'green' }, out: { label: 'Xuất', tone: 'red' }, count: { label: 'Kiểm kê', tone: 'blue' }, transfer: { label: 'Chuyển kho', tone: 'amber' } };
+const KIND_LABEL: Record<InventoryVoucher['kind'], { label: string; tone: Tone }> = { in: { label: 'Nhập', tone: 'green' }, out: { label: 'Xuất', tone: 'red' }, count: { label: 'Kiểm kê', tone: 'blue' }, transfer: { label: 'Chuyển kho', tone: 'amber' }, fg: { label: 'Xuất TP', tone: 'violet' } };
 
 const KIND_PANEL: Record<InventoryVoucher['kind'], { title: string; hint: string; button: string; empty: string }> = {
   in: { title: 'Phiếu nhập kho (PN)', button: 'Lập phiếu nhập', empty: 'Chưa có phiếu nhập', hint: 'Nhập mua, nhập trả hàng, nhập khác — ghi số chứng từ, người giao, kết quả kiểm tra đầu vào và vị trí lưu. Lô "Chờ kiểm" chưa được bán cho đến khi QC duyệt.' },
   out: { title: 'Phiếu xuất kho (PX)', button: 'Lập phiếu xuất', empty: 'Chưa có phiếu xuất', hint: 'Xuất huỷ, mẫu / tặng, trả nhà cung cấp, xuất khác. Xuất bán theo đơn hàng được ghi tự động vào Thẻ kho (FEFO), không cần lập phiếu.' },
   count: { title: 'Biên bản kiểm kê (KK)', button: 'Kiểm kê', empty: 'Chưa có đợt kiểm kê', hint: 'Kiểm kê theo sản phẩm hoặc toàn kho: ghi số thực tế từng lô, nguyên nhân chênh lệch, ban kiểm kê. Chênh lệch được điều chỉnh vào thẻ kho.' },
   transfer: { title: 'Phiếu chuyển kho (CK)', button: 'Chuyển kho', empty: 'Chưa có phiếu chuyển kho', hint: 'Chuyển hàng giữa các kho, giữ nguyên số lô, HSD, giá vốn và trạng thái chất lượng.' },
+  fg: { title: 'Phiếu xuất kho thành phẩm (PXK)', button: 'Xuất thành phẩm', empty: 'Chưa có phiếu xuất thành phẩm', hint: 'Phiếu xuất kho kiêm lệnh xuất kho (mẫu QR04.003D): xuất thành phẩm từ kho nhà máy — giao khách và / hoặc gửi về kho văn phòng trên cùng một phiếu. In kèm quy cách đóng thùng (từ PURE GLOBAL QMS) và số thùng.' },
 };
 
 function VouchersPanel({ kind, refreshKey, whName, notify, onNew }: { kind: InventoryVoucher['kind']; refreshKey: number; whName?: (id?: string) => string | undefined; notify?: (m: string) => void; onNew?: () => void }) {
@@ -245,19 +251,20 @@ function VouchersPanel({ kind, refreshKey, whName, notify, onNew }: { kind: Inve
       {rows.length === 0 ? <Empty text={meta.empty} /> : (<>
         <MobileList rows={rows} keyOf={v => v.id} onSelect={v => setOpen(v)} render={v => (
           <div className="flex justify-between gap-3">
-            <div className="min-w-0"><div className="font-semibold">{v.code} <Badge tone={KIND_LABEL[v.kind].tone}>{KIND_LABEL[v.kind].label}</Badge></div><div className="text-xs text-slate-500">{v.reason}{v.partner ? ` · ${v.partner}` : ''}</div><div className="text-xs text-slate-400">{fmtDateTime(v.createdAt)} · {v.createdBy}</div></div>
+            <div className="min-w-0"><div className="font-semibold">{v.code} <Badge tone={KIND_LABEL[v.kind].tone}>{KIND_LABEL[v.kind].label}</Badge></div><div className="text-xs text-slate-500">{v.issueReason || v.reason}{v.partner ? ` · ${v.partner}` : ''}</div><div className="text-xs text-slate-400">{fmtDateTime(v.createdAt)} · {v.createdBy}</div></div>
             <div className="text-right text-sm tabular-nums shrink-0">{v.lines.length} dòng</div>
           </div>
         )} />
         <Table desktopOnly>
-          <thead className="border-b border-slate-100"><tr><Th>Số phiếu</Th><Th>Lý do</Th><Th>{kind === 'in' ? 'Nhà cung cấp · người giao' : kind === 'out' ? 'Người nhận' : kind === 'count' ? 'Kho · ban kiểm kê' : 'Kho đi → đến'}</Th><Th>Chứng từ</Th><Th className="text-right">Số dòng</Th><Th className="text-right">{kind === 'count' ? 'Thừa / thiếu' : 'Số lượng'}</Th><Th>Người lập</Th><Th /></tr></thead>
+          <thead className="border-b border-slate-100"><tr><Th>Số phiếu</Th><Th>Lý do</Th><Th>{kind === 'in' ? 'Nhà cung cấp · người giao' : kind === 'out' || kind === 'fg' ? 'Người nhận' : kind === 'count' ? 'Kho · ban kiểm kê' : 'Kho đi → đến'}</Th><Th>Chứng từ</Th><Th className="text-right">Số dòng</Th><Th className="text-right">{kind === 'count' ? 'Thừa / thiếu' : 'Số lượng'}</Th><Th>Người lập</Th><Th /></tr></thead>
           <tbody className="divide-y divide-slate-100">
             {rows.map(v => (
               <tr key={v.id} onClick={() => setOpen(v)} className="hover:bg-slate-50 cursor-pointer">
                 <Td><div className="font-semibold whitespace-nowrap">{v.code}</div><div className="text-xs text-slate-400">{fmtDateTime(v.createdAt)}</div></Td>
-                <Td className="text-xs"><Badge tone={KIND_LABEL[v.kind].tone}>{v.reason}</Badge></Td>
+                <Td className="text-xs"><Badge tone={KIND_LABEL[v.kind].tone}>{v.kind === 'fg' ? (v.reason === 'Xuất chuyển kho' ? 'Gửi về kho' : v.lines.some(l => l.toWarehouseId) ? 'Giao + gửi về kho' : 'Giao đi') : v.reason}</Badge></Td>
                 <Td className="text-xs max-w-64 truncate">{kind === 'in' ? [v.partner, v.deliverer].filter(Boolean).join(' · ') || '—'
                   : kind === 'out' ? [v.receiver || v.partner, v.department].filter(Boolean).join(' · ') || v.note || '—'
+                  : kind === 'fg' ? [v.receiver, v.issueReason].filter(Boolean).join(' · ') || '—'
                   : kind === 'count' ? [whName?.(v.warehouseId), v.counters].filter(Boolean).join(' · ')
                   : `${whName?.(v.warehouseId) || 'Kho chính'} → ${whName?.(v.toWarehouseId) || v.toWarehouseId}`}</Td>
                 <Td className="text-xs">{v.docRef || '—'}{v.purchaseOrderId && <div className="text-slate-400">theo đơn đặt NCC</div>}</Td>
@@ -273,17 +280,17 @@ function VouchersPanel({ kind, refreshKey, whName, notify, onNew }: { kind: Inve
         </Table>
       </>)}
       {open && (
-        <Modal open onClose={() => setOpen(null)} wide title={`${open.code} · ${open.reason}`}>
+        <Modal open onClose={() => setOpen(null)} wide title={`${open.code} · ${open.issueReason || open.reason}`}>
           <div className="space-y-3 text-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-slate-600">{fmtDateTime(open.createdAt)} · {open.createdBy}{open.warehouseId || open.kind !== 'transfer' ? ` · ${whName?.(open.warehouseId) || 'Kho chính'}` : ''}</div>
-              <Button variant="secondary" onClick={() => printVoucher(open.id).catch(e => notify?.(e.message))}><Printer className="w-4 h-4" /> In {open.kind === 'in' ? 'phiếu nhập (01-VT)' : open.kind === 'out' ? 'phiếu xuất (02-VT)' : open.kind === 'count' ? 'biên bản kiểm kê' : 'phiếu chuyển kho'}</Button>
+              <Button variant="secondary" onClick={() => printVoucher(open.id).catch(e => notify?.(e.message))}><Printer className="w-4 h-4" /> In {open.kind === 'in' ? 'phiếu nhập (01-VT)' : open.kind === 'out' ? 'phiếu xuất (02-VT)' : open.kind === 'count' ? 'biên bản kiểm kê' : open.kind === 'fg' ? 'phiếu xuất kho (QR04.003D)' : 'phiếu chuyển kho'}</Button>
             </div>
             <dl className="grid sm:grid-cols-2 gap-x-4 gap-y-1 text-xs bg-slate-50 rounded-xl p-3">
               {([
                 [open.kind === 'in' ? 'Nhà cung cấp / nguồn' : 'Đối tác', open.partner],
                 ['Chứng từ', [open.docRef, open.docDate && fmtDate(open.docDate)].filter(Boolean).join(' ngày ')],
-                ['Người giao hàng', open.deliverer], ['Người nhận', open.receiver], ['Bộ phận', open.department],
+                ['Người giao hàng', open.deliverer], ['Người nhận', open.receiver], ['Biển số xe', open.kind === 'fg' ? open.transport?.vehicle : undefined], ['Thời gian xuất', open.issuedAt && fmtDateTime(open.issuedAt)], ['Bộ phận', open.department],
                 ['Ban kiểm kê', open.counters], ['Kiểm tra đầu vào', [open.qcBy, open.qcNote].filter(Boolean).join(' — ')],
               ] as Array<[string, string | undefined]>).filter(([, v]) => v).map(([k, v]) => <div key={k}><dt className="inline text-slate-500">{k}: </dt><dd className="inline font-semibold">{v}</dd></div>)}
               {open.kind === 'transfer' && <div className="sm:col-span-2"><b>{whName?.(open.warehouseId) || 'Kho chính'}</b> → <b>{whName?.(open.toWarehouseId) || open.toWarehouseId}</b>
@@ -295,10 +302,11 @@ function VouchersPanel({ kind, refreshKey, whName, notify, onNew }: { kind: Inve
                 <li key={i} className="px-3 py-2 flex justify-between gap-3">
                   <div><div className="font-semibold">{l.name}</div>
                     <div className="text-xs text-slate-500">{l.sku} · lô {l.lotNo}{l.expiryDate ? ` · HSD ${fmtDate(l.expiryDate)}` : ''}{open.kind === 'count' ? ` · sổ sách ${l.systemQty} · thực tế ${l.actualQty ?? (l.systemQty ?? 0) + l.qty}` : ''}{l.docQty && l.docQty !== l.qty ? ` · theo chứng từ ${l.docQty}` : ''}{l.location ? ` · vị trí ${l.location}` : ''}</div>
+                    {open.kind === 'fg' && <div className="text-xs text-slate-600">Quy cách {packSpec(l.packSize)} · {cartonNote(l.qty, l.packSize, l.unit)} · {l.orderId ? <>đơn <b>{l.orderCode}</b> – {l.customerName}{l.orderStatus && <> · <Badge tone={l.orderStatus === 'Đã huỷ' || l.orderStatus === 'Trả hàng' ? 'red' : 'slate'}>{l.orderStatus === 'Đã huỷ' ? 'Đơn đã huỷ – hàng hoàn kho' : l.orderStatus}</Badge></>}</> : l.toWarehouseId ? `gửi về ${whName?.(l.toWarehouseId) || l.toWarehouseId}` : 'xuất khác'}</div>}
                     {(l.qcStatus && l.qcStatus !== 'Đạt') && <div className="mt-1"><QcBadge qc={l.qcStatus} /></div>}
                     {l.reason && <div className="text-xs text-slate-600 italic">{l.reason}</div>}
                   </div>
-                  <div className={`font-bold tabular-nums ${open.kind === 'in' || (open.kind === 'count' && l.qty > 0) ? 'text-emerald-700' : open.kind === 'count' && !l.qty ? 'text-slate-400' : 'text-rose-600'}`}>{open.kind === 'count' && !l.qty ? 'Khớp' : <>{open.kind === 'in' || l.qty > 0 ? '+' : ''}{open.kind === 'out' ? -l.qty : l.qty}</>}</div>
+                  <div className={`font-bold tabular-nums ${open.kind === 'in' || (open.kind === 'count' && l.qty > 0) ? 'text-emerald-700' : open.kind === 'count' && !l.qty ? 'text-slate-400' : 'text-rose-600'}`}>{open.kind === 'count' && !l.qty ? 'Khớp' : <>{open.kind === 'in' || (open.kind === 'count' && l.qty > 0) ? '+' : ''}{open.kind === 'out' || open.kind === 'fg' ? (-l.qty).toLocaleString('vi-VN') : l.qty.toLocaleString('vi-VN')}</>}</div>
                 </li>
               ))}
             </ul>

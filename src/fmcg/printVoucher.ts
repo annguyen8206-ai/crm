@@ -85,6 +85,92 @@ const PRINT_CSS = `
 
 const n = (v?: number) => (v == null ? '' : v.toLocaleString('vi-VN'));
 
+// ---------------------------------------------------------------- finished-goods issue (PXK, form QR04.003D)
+const isCarton = (unit?: string) => /^th[uù]ng$/i.test((unit || '').trim());
+/** Packing spec printed in "Quy cách": units per carton from the product (PURE GLOBAL QMS), e.g. "72/THÙNG"; none → "—". */
+export const packSpec = (packSize?: number) => (packSize && packSize > 0 ? `${packSize}/THÙNG` : '—');
+/**
+ * Cartons for the "Ghi chú" column: 288 at 72/thùng → "4 THÙNG"; 290 → "4 THÙNG + 2 CHAI LẺ";
+ * no spec → "HÀNG LẺ". A product counted in cartons is already that many cartons.
+ */
+export function cartonNote(qty: number, packSize?: number, unit?: string): string {
+  if (isCarton(unit)) return `${n(qty)} THÙNG`;
+  if (!packSize || packSize <= 0) return 'HÀNG LẺ';
+  const full = Math.floor(qty / packSize);
+  const rest = qty - full * packSize;
+  const u = (unit || 'đơn vị').toUpperCase();
+  return [full ? `${n(full)} THÙNG` : '', rest ? `${n(rest)} ${u} LẺ` : ''].filter(Boolean).join(' + ');
+}
+/** Whole cartons on a line (for the total row). */
+export const cartonsOf = (qty: number, packSize?: number, unit?: string) => (isCarton(unit) ? qty : packSize && packSize > 0 ? Math.floor(qty / packSize) : 0);
+
+const FG_CSS = `
+  @page { size: A4 landscape; margin: 10mm }
+  * { box-sizing: border-box }
+  body { font-family: "Times New Roman", Arial, sans-serif; font-size: 13px; color: #000; margin: 0 }
+  table { width: 100%; border-collapse: collapse }
+  .hd td { border: 1px solid #000; padding: 2px 6px; vertical-align: middle; font-size: 12px }
+  .hd .logo { width: 90px; text-align: center } .hd .logo img { max-width: 76px; max-height: 70px }
+  .hd .meta { width: 110px } .hd .val { width: 120px; text-align: center }
+  h1 { text-align: center; font-size: 20px; margin: 16px 0 12px }
+  .info td { border: none; padding: 3px 0; font-size: 14px } .info .k { font-weight: bold; white-space: nowrap; width: 110px } .info i { font-size: 15px }
+  .lines { margin-top: 6px } .lines th, .lines td { border: 1px solid #000; padding: 5px 6px; font-size: 14px }
+  .lines th { font-weight: bold } .lines td { font-weight: bold; height: 28px }
+  .c { text-align: center } .r { text-align: right }
+  .date { text-align: right; margin-top: 14px; font-style: italic }
+  .sign { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; margin-top: 10px }
+  .sign div { min-height: 120px } .sign i { font-size: 12px } .sign .who { margin-top: 70px }
+  .note { margin-top: 6px }
+  @media screen { body { padding: 24px; max-width: 1100px; margin: auto } }`;
+
+export function renderFgIssueHtml(d: VoucherPrintData, logoUrl = ''): string {
+  const v = d.voucher;
+  const f = d.form || { code: '', revision: '', effective: '', company: d.seller.name, lines: d.seller.address ? [d.seller.address] : [], email: '', website: '', hotline: d.seller.phone, taxCode: d.seller.taxCode, place: '' };
+  const at = new Date(v.issuedAt || v.createdAt);
+  const hhmm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+  const wh = d.from ? d.from.name : 'Kho chính';
+  const unitOf = (l: typeof v.lines[number]) => l.unit || d.units[l.productId] || '';
+  const units = [...new Set(v.lines.map(unitOf).map(u => u.toUpperCase()))];
+  const destOf = (l: typeof v.lines[number]) => (l.orderId ? `o:${l.orderId}` : l.toWarehouseId ? `w:${l.toWarehouseId}` : '');
+  const mixed = new Set(v.lines.map(destOf)).size > 1;
+  const noteOf = (l: typeof v.lines[number]) => [
+    cartonNote(l.qty, l.packSize, unitOf(l)),
+    l.orderId ? `ĐƠN ${l.orderCode || ''}${l.customerName ? ` – ${l.customerName}` : ''}${l.orderStatus === 'Đã huỷ' ? ' (ĐƠN ĐÃ HUỶ – hàng hoàn kho)' : l.orderStatus === 'Trả hàng' ? ' (KHÁCH ĐÃ TRẢ HÀNG)' : ''}`
+      : mixed ? (l.toWarehouseId ? `GỬI VỀ ${(d.warehouses?.[l.toWarehouseId] || l.toWarehouseId).toUpperCase()}` : 'GIAO ĐI') : '',
+    l.reason || '',
+  ].filter(Boolean).map(esc).join('<br>');
+  const rows = v.lines.map((l, i) => `<tr><td class="c">${i + 1}</td><td>${esc(l.name)}</td><td class="c">${esc(l.lotNo)}</td><td class="c">${n(l.qty)}</td><td class="c">${esc(unitOf(l).toUpperCase())}</td><td class="c">${packSpec(l.packSize)}</td><td class="c">${noteOf(l)}</td></tr>`);
+  for (let i = v.lines.length; i < 6; i++) rows.push(`<tr><td class="c">${i + 1}</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>`);
+  const totalQty = v.lines.reduce((s, l) => s + l.qty, 0);
+  const totalCartons = v.lines.reduce((s, l) => s + cartonsOf(l.qty, l.packSize, unitOf(l)), 0);
+  const meta = [['Mã số', f.code], ['Lần sửa đổi', f.revision], ['Ngày hiệu lực', f.effective], ['Số trang', '1/1']];
+  const company = `<b>${esc(f.company)}</b><br>${f.lines.map(esc).join('<br>')}`
+    + `<div style="display:flex;justify-content:space-between;gap:12px"><span>${f.email ? `Email: ${esc(f.email)}` : ''}${f.hotline ? `<br>Hotline: ${esc(f.hotline)}` : ''}</span><span>${f.website ? `Website: ${esc(f.website)}` : ''}${f.taxCode ? `<br>MST: ${esc(f.taxCode)}` : ''}</span></div>`;
+  return `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>Phiếu xuất kho ${esc(v.code)}</title><style>${FG_CSS}</style></head><body>
+<table class="hd">
+  ${meta.map(([k, val], i) => `<tr>${i === 0 ? `<td class="logo" rowspan="4">${logoUrl ? `<img src="${esc(logoUrl)}" alt="">` : ''}</td><td rowspan="4">${company}</td>` : ''}<td class="meta">${k}</td><td class="val">${esc(val)}</td></tr>`).join('')}
+</table>
+<h1>PHIẾU XUẤT KHO KIÊM LỆNH XUẤT KHO</h1>
+<table class="info">
+  <tr><td class="k">Người nhận:</td><td><i>${esc(v.receiver || '')}</i></td><td class="k">Số phiếu:</td><td><b>${esc(v.code)}</b></td></tr>
+  <tr><td class="k">Lý do xuất:</td><td><i>${esc(v.issueReason || v.reason)}</i></td><td class="k">Biển số xe:</td><td><i>${esc(v.transport?.vehicle || '')}</i></td></tr>
+  <tr><td class="k">Xuất tại kho:</td><td><i>${esc(wh)}</i></td><td class="k">Thời gian:</td><td><i>${hhmm} ${dmy(at.toISOString())}</i></td></tr>
+</table>
+<table class="lines">
+  <thead><tr><th style="width:50px">STT</th><th>Tên sản phẩm</th><th style="width:180px">Số lô/NSX</th><th style="width:80px">Số lượng</th><th style="width:70px">ĐVT</th><th style="width:100px">Quy cách</th><th style="width:190px">Ghi chú</th></tr></thead>
+  <tbody>${rows.join('')}
+  <tr><td colspan="3" class="c">TỔNG</td><td class="c">${n(totalQty)}</td><td class="c">${units.length === 1 ? esc(units[0]) : ''}</td><td></td><td class="c">${totalCartons ? `${n(totalCartons)} THÙNG` : ''}</td></tr></tbody>
+</table>
+${v.note ? `<div class="note"><b>Ghi chú:</b> ${esc(v.note)}</div>` : ''}
+<div class="date">${f.place ? `${esc(f.place)}, ` : ''}ngày ${String(at.getDate()).padStart(2, '0')} tháng ${String(at.getMonth() + 1).padStart(2, '0')} năm ${at.getFullYear()}</div>
+<div class="sign">
+  <div><b>Người lập phiếu</b><br><b>(Ký, họ tên)</b><div class="who">${esc(v.createdBy || '')}</div></div>
+  <div><b>Người nhận</b><br><b>(Ký, họ tên)</b><div class="who">${esc(v.receiver || '')}</div></div>
+  <div><b>Thủ Kho</b><br><b>(Ký, họ tên)</b></div>
+</div>
+</body></html>`;
+}
+
 /**
  * Goods receipt (01-VT), goods issue (02-VT) and stock-count minutes (05-VT)
  * — the warehouse records an ISO 9001 / 22000 audit asks to see, signed on paper.
@@ -92,6 +178,7 @@ const n = (v?: number) => (v == null ? '' : v.toLocaleString('vi-VN'));
 export function renderVoucherHtml(d: VoucherPrintData): string {
   const v = d.voucher;
   if (v.kind === 'transfer') return renderTransferHtml(d);
+  if (v.kind === 'fg') return renderFgIssueHtml(d, typeof window !== 'undefined' ? `${window.location.origin}/brand/logo.png` : '');
   const at = new Date(v.createdAt);
   const wh = d.from || d.to;
   const whLine = wh ? `<b>${esc(wh.name)}</b>${wh.address ? ` — ${esc(wh.address)}` : ''}` : 'Kho chính';

@@ -1,7 +1,7 @@
 import type { Express, Request } from 'express';
 import { dbStore } from '../store';
 import { requirePerm, isAdmin, hasPerm } from '../rbac';
-import { companyInfo } from '../brand';
+import { companyInfo, fgFormInfo, fgCodeStart } from '../brand';
 import { pageOf } from '../http-util';
 import { recordAudit } from '../audit';
 import { barcodeTakenBy } from './commerce';
@@ -9,7 +9,7 @@ import type { ProductRecord } from '../commerce-types';
 import {
   RECEIPT_REASONS, ISSUE_REASONS, StockError, receive, issueFromLot, stockSummary, lotView, nextVoucherCode,
   localDay, fefo, transferLot, warehouseList, whOf, reorderSuggestions, MAIN_WAREHOUSE,
-  NONCONFORMING_ISSUES, QC_STATUSES, qcOf, setLotStatus, movementReport,
+  NONCONFORMING_ISSUES, QC_STATUSES, qcOf, setLotStatus, movementReport, nextFgCode,
   type InventoryVoucher, type MoveType, type VoucherLine, type WarehouseRecord, type QcStatus,
 } from '../inventory';
 
@@ -210,10 +210,15 @@ export function registerInventoryRoutes(app: Express): void {
     res.json({ moves: p.page, total: p.total });
   });
 
+  /** Lines of a finished-goods issue carry the order's current status (an order cancelled after the note shows as such). */
+  const withOrderStatus = (v: InventoryVoucher): InventoryVoucher => (v.kind !== 'fg' || !v.lines.some(l => l.orderId) ? v : {
+    ...v, lines: v.lines.map(l => (l.orderId ? { ...l, orderStatus: dbStore.orders.find(o => o.id === l.orderId)?.status } : l)),
+  });
+
   app.get('/api/inventory/vouchers', requirePerm('canViewInventory'), (req, res) => {
     const rows = [...dbStore.inventoryVouchers].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const p = pageOf(rows, req.query);
-    res.json({ vouchers: p.page, total: p.total });
+    res.json({ vouchers: p.page.map(withOrderStatus), total: p.total });
   });
 
   /** Everything a printed voucher needs: company, both warehouses (name + address) and the unit of each line. */
@@ -223,8 +228,12 @@ export function registerInventoryRoutes(app: Express): void {
     const all = warehouseList(dbStore.collections);
     const wh = (id?: string) => all.find(w => w.id === (id || MAIN_WAREHOUSE));
     res.json({
-      voucher: v, seller: companyInfo(), from: wh(v.warehouseId), to: v.toWarehouseId ? wh(v.toWarehouseId) : undefined,
-      units: Object.fromEntries(v.lines.map(l => [l.productId, dbStore.products.find(p => p.id === l.productId)?.unit || ''])),
+      voucher: withOrderStatus(v), seller: companyInfo(), from: wh(v.warehouseId), to: v.toWarehouseId ? wh(v.toWarehouseId) : undefined,
+      units: Object.fromEntries(v.lines.map(l => [l.productId, l.unit || dbStore.products.find(p => p.id === l.productId)?.unit || ''])),
+      ...(v.kind === 'fg' ? {
+        form: fgFormInfo(),
+        warehouses: Object.fromEntries(v.lines.filter(l => l.toWarehouseId).map(l => [l.toWarehouseId!, wh(l.toWarehouseId)?.name || l.toWarehouseId!])),
+      } : {}),
     });
   });
 
@@ -461,6 +470,121 @@ export function registerInventoryRoutes(app: Express): void {
           id: `iv-${Date.now()}`, code, kind: 'transfer', reason: 'Xuất chuyển kho', note: str(b.note, 2000), lines,
           warehouseId: fromWh, toWarehouseId: to, createdBy: actor(req), createdAt: new Date().toISOString(),
           ...(hasTransport ? { transport: JSON.parse(JSON.stringify(transport)) } : {}),
+        };
+        dbStore.inventoryVouchers.unshift(v);
+        return v;
+      });
+      res.status(201).json({ success: true, voucher });
+    } catch (e: any) {
+      res.status(400).json({ error: e.message });
+    }
+  });
+
+  // ------------------------------------------------------------------ finished-goods issue (PXK, form QR04.003D)
+  /**
+   * Phiếu xuất kho kiêm lệnh xuất kho: finished goods leave one warehouse (normally the factory).
+   * Each line either goes to another warehouse (toWarehouseId → a transfer: the lot keeps its number,
+   * dates, cost and QC status) or is delivered / issued out (stock is deducted, "Xuất khác").
+   * One note may mix both ("Giao hàng Con Cưng + gửi về kho"). Only QC-released ("Đạt"), unexpired lots.
+   * Goods for a customer go through a sales order issued from this warehouse: { orderId } lines print the
+   * lots the order already took (FEFO, when it was confirmed) and do not take stock again — so the debt,
+   * invoice and recall trace stay on the order.
+   * The packing spec (units per carton, from PURE GLOBAL QMS) is copied onto each line.
+   * Body: { warehouseId?, receiver, issueReason, vehicle, issuedAt, note, lines: [{ lotId, qty, toWarehouseId?, note? } | { orderId, note? }] }.
+   */
+  /** Sales orders that can go on a finished-goods issue from this warehouse: confirmed, stock taken, not yet on a PXK. */
+  const ORDER_ON_NOTE: string[] = ['Đã xác nhận', 'Đang giao', 'Đã giao'];
+  const onFgNote = () => new Map(dbStore.inventoryVouchers.filter(v => v.kind === 'fg').flatMap(v => v.lines.filter(l => l.orderId).map(l => [l.orderId!, v.code] as const)));
+  app.get('/api/inventory/fg-issues/orders', requirePerm('canManageInventory'), (req, res) => {
+    const wh = str(req.query.warehouseId, 80) || MAIN_WAREHOUSE;
+    const used = onFgNote();
+    const orders = dbStore.orders
+      .filter(o => ORDER_ON_NOTE.includes(o.status) && (o.warehouseId || MAIN_WAREHOUSE) === wh && o.lotAllocations?.length && !used.has(o.id))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200)
+      .map(o => ({
+        id: o.id, code: o.code, customerName: o.customerName, status: o.status, createdAt: o.createdAt,
+        lots: o.lotAllocations!.map(a => {
+          const p = dbStore.products.find(x => x.id === a.productId);
+          return { productId: a.productId, name: p?.name || a.productId, unit: p?.unit || '', packSize: p?.packSize, lotNo: a.lotNo, qty: a.qty };
+        }),
+      }));
+    res.json({ orders });
+  });
+
+  app.post('/api/inventory/fg-issues', requirePerm('canManageInventory'), (req, res) => {
+    const b = req.body || {};
+    const input = Array.isArray(b.lines) ? b.lines : [];
+    if (!input.length) return res.status(400).json({ error: 'Phiếu xuất cần ít nhất 1 lô' });
+    const issueReason = str(b.issueReason, 300);
+    if (!issueReason) return res.status(400).json({ error: 'Ghi rõ lý do xuất' });
+    const issuedAt = str(b.issuedAt, 40);
+    if (issuedAt && Number.isNaN(Date.parse(issuedAt))) return res.status(400).json({ error: 'Thời gian xuất không hợp lệ' });
+    const day = localDay();
+    try {
+      const code = nextFgCode(dbStore.inventoryVouchers.map(v => v.code), fgCodeStart());
+      const voucher = atomically(() => {
+        const lines: VoucherLine[] = [];
+        let fromWh: string | undefined = b.warehouseId ? activeWarehouse(b.warehouseId) : undefined;
+        const by = actor(req);
+        const used = onFgNote();
+        const seenOrders = new Set<string>();
+        for (const [i, l] of input.entries()) {
+          const row = `Dòng ${i + 1}`;
+          if (l?.orderId) {
+            const o = dbStore.orders.find(x => x.id === String(l.orderId));
+            if (!o) throw new StockError(`${row}: không tìm thấy đơn hàng`);
+            if (seenOrders.has(o.id)) throw new StockError(`${row}: đơn ${o.code} bị chọn hai lần`);
+            seenOrders.add(o.id);
+            if (used.has(o.id)) throw new StockError(`${row}: đơn ${o.code} đã có trên phiếu ${used.get(o.id)}`);
+            if (!ORDER_ON_NOTE.includes(o.status) || !o.lotAllocations?.length) throw new StockError(`${row}: đơn ${o.code} đang "${o.status}" — chỉ đơn đã xác nhận (đã trừ kho) mới lên phiếu xuất`);
+            const ow = o.warehouseId || MAIN_WAREHOUSE;
+            if (fromWh && ow !== fromWh) throw new StockError(`${row}: đơn ${o.code} xuất từ kho khác — đổi kho xuất của đơn thành kho này trước`);
+            fromWh = ow;
+            const lineNote = str(l.note, 200);
+            for (const a of o.lotAllocations) {
+              const p = dbStore.products.find(x => x.id === a.productId);
+              lines.push({
+                productId: a.productId, sku: p?.sku || a.productId, name: p?.name || a.productId, lotId: a.lotId, lotNo: a.lotNo, expiryDate: a.expiryDate, qty: a.qty, cost: a.unitCost,
+                unit: p?.unit, ...(p?.packSize ? { packSize: p.packSize } : {}), orderId: o.id, orderCode: o.code, customerName: o.customerName, ...(lineNote ? { reason: lineNote } : {}),
+              });
+            }
+            continue;
+          }
+          const qty = posInt(l?.qty);
+          if (!qty) throw new StockError(`${row}: số lượng phải > 0`);
+          const src = dbStore.lots.find(x => x.id === l?.lotId);
+          if (!src) throw new StockError(`${row}: không tìm thấy lô`);
+          if (fromWh && whOf(src) !== fromWh) throw new StockError('Một phiếu chỉ xuất hàng từ một kho');
+          fromWh = whOf(src);
+          if (qcOf(src) !== 'Đạt') throw new StockError(`${row}: lô ${src.lotNo} (${src.sku}) đang "${qcOf(src)}" — chỉ thành phẩm QA đã duyệt Đạt mới được xuất`);
+          if (src.expiryDate && src.expiryDate < day) throw new StockError(`${row}: lô ${src.lotNo} (${src.sku}) đã hết hạn`);
+          const p = dbStore.products.find(x => x.id === src.productId);
+          const lineNote = str(l.note, 200);
+          const m = { ref: code, by, note: [issueReason, lineNote].filter(Boolean).join(' · ').slice(0, 200) };
+          let to: string | undefined;
+          if (l.toWarehouseId) {
+            to = activeWarehouse(l.toWarehouseId);
+            if (to === fromWh) throw new StockError(`${row}: kho nhận trùng kho xuất`);
+            transferLot(dbStore, src.id, qty, to, m);
+          } else {
+            issueFromLot(dbStore, src.id, qty, 'Xuất khác', m);
+          }
+          lines.push({
+            productId: src.productId, sku: src.sku, name: p?.name || src.sku, lotId: src.id, lotNo: src.lotNo, expiryDate: src.expiryDate, qty, cost: src.cost ?? p?.cost,
+            unit: p?.unit, ...(p?.packSize ? { packSize: p.packSize } : {}), ...(to ? { toWarehouseId: to } : {}), ...(lineNote ? { reason: lineNote } : {}),
+          });
+        }
+        const dests = [...new Set(lines.map(l => l.toWarehouseId || ''))];
+        const vehicle = str(b.vehicle, 60);
+        const v: InventoryVoucher = {
+          id: `iv-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, code, kind: 'fg',
+          reason: dests.every(Boolean) ? 'Xuất chuyển kho' : lines.every(l => l.orderId) ? 'Xuất bán' : 'Xuất khác', issueReason,
+          receiver: str(b.receiver, 120), note: str(b.note, 2000), lines,
+          ...(fromWh && fromWh !== MAIN_WAREHOUSE ? { warehouseId: fromWh } : {}),
+          ...(dests.length === 1 && dests[0] ? { toWarehouseId: dests[0] } : {}),
+          ...(vehicle ? { transport: { vehicle } } : {}),
+          issuedAt: issuedAt ? new Date(issuedAt).toISOString() : new Date().toISOString(),
+          createdBy: by, createdAt: new Date().toISOString(),
         };
         dbStore.inventoryVouchers.unshift(v);
         return v;

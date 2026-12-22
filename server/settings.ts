@@ -30,6 +30,23 @@ export const SETTING_GROUPS: SettingGroup[] = [
     ],
   },
   {
+    id: 'fg_form', title: 'Phiếu xuất kho thành phẩm (mẫu QR04.003D)',
+    hint: 'Phần đầu phiếu "Phiếu xuất kho kiêm lệnh xuất kho" in từ Kho → Xuất thành phẩm. Để trống = dùng giá trị mặc định (như mẫu đang in). Số phiếu: PXK + 6 chữ số, nối tiếp số lớn nhất đã có hoặc "Số phiếu bắt đầu".',
+    fields: [
+      { key: 'FG_FORM_CODE', label: 'Mã số biểu mẫu', placeholder: 'QR04.003D' },
+      { key: 'FG_FORM_REVISION', label: 'Lần sửa đổi', placeholder: '00' },
+      { key: 'FG_FORM_EFFECTIVE', label: 'Ngày hiệu lực', placeholder: '04.07.2025' },
+      { key: 'FG_COMPANY_NAME', label: 'Tên đơn vị trên phiếu', placeholder: 'CHI NHÁNH CÔNG TY CỔ PHẦN PURE GLOBAL' },
+      { key: 'FG_COMPANY_LINES', label: 'Địa chỉ (mỗi dòng cách nhau dấu ;)', placeholder: 'VPGD: …; Kho: …; Nhà máy: …' },
+      { key: 'FG_COMPANY_EMAIL', label: 'Email', placeholder: 'info@mhkgroup.vn' },
+      { key: 'FG_COMPANY_WEBSITE', label: 'Website', placeholder: 'pureiols.vn' },
+      { key: 'FG_COMPANY_HOTLINE', label: 'Hotline', placeholder: '0785.249.131' },
+      { key: 'FG_COMPANY_TAX_CODE', label: 'MST', placeholder: '0313991052' },
+      { key: 'FG_PLACE', label: 'Nơi lập phiếu (dòng "…, ngày … tháng … năm …")', placeholder: 'Tân Long' },
+      { key: 'FG_CODE_START', label: 'Số phiếu bắt đầu (phần số sau PXK)', placeholder: '26049' },
+    ],
+  },
+  {
     id: 'zalo', title: 'Zalo OA & ZNS',
     hint: 'Dùng ZALO_OA_ACCESS_TOKEN (dán tay) HOẶC bộ APP_ID/SECRET/REFRESH_TOKEN (tự làm mới).',
     fields: [

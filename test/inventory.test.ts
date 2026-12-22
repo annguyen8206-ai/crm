@@ -40,9 +40,13 @@ describe('receipts', () => {
     ]);
     expect(r.status).toBe(201);
     expect(r.body.voucher.code).toMatch(/^PN-\d{6}-01$/);
-    expect(dbStore.lots.map(l => l.lotNo).sort()).toEqual(['L-A', 'L-B']);
+    // Lot numbers are kept as printed (PURE GLOBAL QMS: "0124/Drt/PUR") and matched without regard to case.
+    expect(dbStore.lots.map(l => l.lotNo).sort()).toEqual(['L-B', 'l-a']);
     expect(dbStore.products[0].stock).toBe(30);
     expect(dbStore.stockMoves.map(m => m.balanceAfter)).toEqual([10, 30]);
+    await receipt([{ productId: p.id, lotNo: ' L-A ', expiryDate: plus(200), qty: 5 }]);
+    expect(dbStore.lots).toHaveLength(2);
+    expect(dbStore.lots.find(l => l.lotNo === 'l-a')!.qty).toBe(15);
   });
 
   it('requires lot number and expiry date (unless the product does not track expiry)', async () => {

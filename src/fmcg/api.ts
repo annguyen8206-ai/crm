@@ -33,6 +33,20 @@ export interface PrintData {
 }
 export interface VoucherPrintData {
   voucher: InventoryVoucher; seller: PrintData['seller']; from?: WarehouseRecord; to?: WarehouseRecord; units: Record<string, string>;
+  /** Finished-goods issue (PXK) only: header of form QR04.003D and the names of the warehouses lines go to. */
+  form?: FgFormInfo; warehouses?: Record<string, string>;
+}
+import type { FgFormInfo } from '../../server/brand';
+export type { FgFormInfo };
+export interface FgIssueInput {
+  receiver?: string; issueReason: string; vehicle?: string; issuedAt?: string; note?: string;
+  warehouseId?: string;
+  lines: Array<{ lotId: string; qty: number; toWarehouseId?: string; note?: string } | { orderId: string; note?: string }>;
+}
+/** A sales order that can go on a finished-goods issue (its stock already taken, FEFO). */
+export interface FgOrder {
+  id: string; code: string; customerName: string; status: string; createdAt: string;
+  lots: Array<{ productId: string; name: string; unit: string; packSize?: number; lotNo: string; qty: number }>;
 }
 export type LotView = LotRecord & { name: string; unit: string; daysLeft: number | null; status: ExpiryStatus; qc: QcStatus };
 export interface StockRow {
@@ -211,6 +225,8 @@ export const crm = {
     saveWarehouse: (data: Partial<WarehouseRecord>) => request<{ warehouse: WarehouseRecord }>('/inventory/warehouses', post(data)),
     transfer: (data: { toWarehouseId: string; note?: string; transport?: InventoryVoucher['transport']; lines: Array<{ lotId: string; qty: number }> }) =>
       request<{ voucher: InventoryVoucher }>('/inventory/transfers', post(data)),
+    fgIssue: (data: FgIssueInput) => request<{ voucher: InventoryVoucher }>('/inventory/fg-issues', post(data)),
+    fgOrders: (warehouseId: string) => request<{ orders: FgOrder[] }>(`/inventory/fg-issues/orders${qs({ warehouseId })}`),
     voucherPrint: (id: string) => request<VoucherPrintData>(`/inventory/vouchers/${encodeURIComponent(id)}/print`),
     reorder: () => request<{ rows: ReorderRow[] }>('/inventory/reorder'),
     purchaseOrders: (status?: string) => request<{ purchaseOrders: PurchaseOrder[]; total: number }>(`/purchase-orders${qs({ status, limit: 300 })}`),

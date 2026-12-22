@@ -176,7 +176,7 @@ function ProductFormModal({ open, editing, categories, onClose, onSaved, notify 
           </Field>
           {camOpen && <CameraScanner onClose={() => setCamOpen(false)} onCode={code => { set('barcode', code.trim()); setCamOpen(false); return true; }} />}
           <Field label="Đơn vị bán"><Input value={d.unit || ''} onChange={e => set('unit', e.target.value)} placeholder="Thùng, Hộp, Chai…" /></Field>
-          <Field label="Quy cách (số đơn vị lẻ)"><Input type="number" min={0} value={d.packSize ?? ''} onChange={e => set('packSize', Number(e.target.value) || undefined)} /></Field>
+          <Field label="Quy cách (số đơn vị lẻ)" hint="Thành phẩm nhà máy: lấy theo hồ sơ ISO, sửa ở ISO (sửa ở đây sẽ bị ghi đè khi đồng bộ)"><Input type="number" min={0} value={d.packSize ?? ''} onChange={e => set('packSize', Number(e.target.value) || undefined)} /></Field>
           <Field label="Trạng thái"><Select value={d.status} onChange={e => set('status', e.target.value as any)}><option>Đang bán</option><option>Sắp ra mắt</option><option>Ngừng bán</option></Select></Field>
         </div>
 

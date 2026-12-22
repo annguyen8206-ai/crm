@@ -88,11 +88,22 @@ export interface VoucherLine {
   qcStatus?: QcStatus;      // receipt: result of the incoming inspection
   location?: string;        // receipt: where it was put away
   docQty?: number;          // receipt: quantity on the supplier's document (theo chứng từ)
+  /** Finished-goods issue: units per carton (quy cách đóng thùng) of the product — synced from PURE GLOBAL QMS — when the note was made. */
+  packSize?: number;
+  unit?: string;            // finished-goods issue: unit at the time of issue
+  toWarehouseId?: string;   // finished-goods issue: this line goes to that warehouse (a transfer); none = delivered / issued out
+  /** Finished-goods issue: goods of a sales order — the order already took them from stock (FEFO), the note only prints its lots. */
+  orderId?: string;
+  orderCode?: string;
+  customerName?: string;
+  /** Read-only, added when the voucher is read: the order's status now (e.g. "Đã huỷ" after the note was printed). */
+  orderStatus?: string;
 }
 export interface InventoryVoucher {
   id: string;
-  code: string;            // PN-261118-01 (nhập), PX-… (xuất), KK-… (kiểm kê), CK-… (chuyển kho)
-  kind: 'in' | 'out' | 'count' | 'transfer';
+  code: string;            // PN-261118-01 (nhập), PX-… (xuất), KK-… (kiểm kê), CK-… (chuyển kho), PXK026049 (xuất kho thành phẩm)
+  /** fg = finished-goods issue from the factory (phiếu xuất kho kiêm lệnh xuất kho, QR04.003D): lines delivered out and / or sent to another warehouse. */
+  kind: 'in' | 'out' | 'count' | 'transfer' | 'fg';
   warehouseId?: string;    // source (out/transfer) or target (in/count)
   toWarehouseId?: string;  // transfer target
   purchaseOrderId?: string;
@@ -112,6 +123,9 @@ export interface InventoryVoucher {
   /** Receipt: who did the incoming inspection, and their conclusion. */
   qcBy?: string;
   qcNote?: string;
+  /** Finished-goods issue: reason as written on the note (VD "Giao hàng Con Cưng + gửi về kho") and the time of issue. */
+  issueReason?: string;
+  issuedAt?: string;
   lines: VoucherLine[];
   createdBy?: string;
   createdAt: string;
@@ -174,6 +188,9 @@ function move(store: InventoryStore, lot: LotRecord, type: MoveType, qty: number
   return rec;
 }
 
+/** Lot numbers compare without regard to case or surrounding spaces. */
+export const lotKey = (lotNo: string) => lotNo.trim().toUpperCase();
+
 /** Find-or-create the lot (same product + lot number) and add stock to it. */
 export function receive(store: InventoryStore, input: {
   productId: string; lotNo: string; qty: number; mfgDate?: string; expiryDate?: string; cost?: number;
@@ -183,14 +200,17 @@ export function receive(store: InventoryStore, input: {
 }): LotRecord {
   const p = store.products.find(x => x.id === input.productId);
   if (!p) throw new Error(`Không tìm thấy sản phẩm ${input.productId}`);
-  const lotNo = input.lotNo.trim().toUpperCase();
+  // The lot number is kept as printed on the product (e.g. "0124/Drt/PUR", as in PURE GLOBAL QMS);
+  // it is matched without regard to case, so "0124/DRT/PUR" is the same lot.
+  const lotNo = input.lotNo.trim();
+  const key = lotKey(lotNo);
   const wh = input.warehouseId || MAIN_WAREHOUSE;
   // The same lot number of a product must carry one expiry date, in every warehouse.
-  const sameNo = store.lots.find(l => l.productId === p.id && l.lotNo === lotNo && l.expiryDate);
+  const sameNo = store.lots.find(l => l.productId === p.id && lotKey(l.lotNo) === key && l.expiryDate);
   if (sameNo && input.expiryDate && sameNo.expiryDate !== input.expiryDate) {
     throw new Error(`Lô ${lotNo} của ${p.sku} đã có HSD ${sameNo.expiryDate}, khác ${input.expiryDate}`);
   }
-  let lot = store.lots.find(l => l.productId === p.id && l.lotNo === lotNo && whOf(l) === wh);
+  let lot = store.lots.find(l => l.productId === p.id && lotKey(l.lotNo) === key && whOf(l) === wh);
   if (!lot) {
     lot = {
       id: uid('lot'), productId: p.id, sku: p.sku, lotNo, mfgDate: input.mfgDate, expiryDate: input.expiryDate ?? sameNo?.expiryDate,
@@ -469,6 +489,15 @@ export function movementReport(store: InventoryStore, from: string, to: string, 
     return { ...r, opening: r.closing - net, sku: p?.sku || '', name: p?.name || r.productId, unit: p?.unit || '', cost: p?.cost || 0 };
   }).filter(r => r.opening || r.inQty || r.outQty || r.closing)
     .sort((a, b) => a.sku.localeCompare(b.sku));
+}
+
+/**
+ * Next finished-goods issue number: PXK + 6 digits, one running sequence (PXK026048 → PXK026049).
+ * `start` (from settings) lets the CRM carry on from the factory's paper book.
+ */
+export function nextFgCode(existing: string[], start = 1): string {
+  const max = existing.map(c => /^PXK(\d+)$/.exec(c)?.[1]).filter(Boolean).map(Number).reduce((a, b) => Math.max(a, b), Math.max(0, start - 1));
+  return `PXK${String(max + 1).padStart(6, '0')}`;
 }
 
 /** Next voucher code for today: PN-261118-01 … */

@@ -823,6 +823,14 @@ export function registerCommerceRoutes(app: Express): void {
     if (isRep(req) && o.salesRep !== actor(req) && o.createdBy !== actor(req)) {
       return res.status(403).json({ error: 'Đây không phải đơn của bạn' });
     }
+    // The goods of an order on a finished-goods issue note (PXK) have physically left the warehouse:
+    // cancelling or returning it puts them back into stock, so say why (the note shows the order as cancelled).
+    if (to === 'Đã huỷ' || to === 'Trả hàng') {
+      const pxk = dbStore.inventoryVouchers.find(v => v.kind === 'fg' && v.lines.some(l => l.orderId === o.id));
+      if (pxk && !str(req.body?.reason, 500)) {
+        return res.status(400).json({ error: `Đơn đã xuất kho theo phiếu ${pxk.code} — ghi rõ lý do ${to === 'Đã huỷ' ? 'huỷ' : 'trả hàng'} (hàng đã quay về kho chưa?)` });
+      }
+    }
     const wasCommitted = isRevenueOrder(o);
     o.status = to;
     o.updatedAt = nowIso();
